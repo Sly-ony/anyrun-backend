@@ -53,19 +53,16 @@ export async function GET(request: NextRequest) {
       prisma.accountProfile.count({ where }),
     ]);
 
-    const items = profiles.map(({ user, ...profile }) => ({
-      user: sanitizeUser(user),
-      profile,
-    }));
-
+    const items = profiles.map(({ user, ...profile }) => ({ user: sanitizeUser(user), profile }));
     return NextResponse.json({ items, page, pageSize, total });
   } catch (err) {
     return handleApiError(err);
   }
 }
 
-// POST /api/admin/businesses — one form, saved to User + AccountProfile (+ documents).
-// The business is a normal provider that the admin has vouched for.
+// POST /api/admin/businesses: one form, saved to User + AccountProfile.
+// The company registration is auto-approved because the admin vouches for the business.
+// The business still has to submit insurance and set up payouts to provide work.
 export async function POST(request: NextRequest) {
   try {
     const auth = await requireAuth(request);
@@ -82,6 +79,11 @@ export async function POST(request: NextRequest) {
     if (existing) {
       throw new ApiError(409, "An account with this email or phone already exists.");
     }
+    const numberClash = await prisma.accountProfile.findFirst({
+      where: { companyRegistrationNumber: d.companyRegistrationNumber },
+      select: { id: true },
+    });
+    if (numberClash) throw new ApiError(409, "That company registration number is already registered.");
     await assertBusinessNameFree(d.businessName);
 
     const passwordHash = await hashPassword(d.password);
@@ -89,13 +91,7 @@ export async function POST(request: NextRequest) {
 
     const { user, profile } = await prisma.$transaction(async (tx) => {
       const user = await tx.user.create({
-        data: {
-          email: d.email,
-          phone: d.phone,
-          passwordHash,
-          name: d.name,
-          avatarUrl: d.avatarUrl,
-        },
+        data: { email: d.email, phone: d.phone, passwordHash, name: d.name, avatarUrl: d.avatarUrl },
       });
       const profile = await tx.accountProfile.create({
         data: {
@@ -107,24 +103,24 @@ export async function POST(request: NextRequest) {
           address: d.address ?? d.businessAddress,
           businessName: d.businessName,
           businessAddress: d.businessAddress,
+          companyRegistrationNumber: d.companyRegistrationNumber,
           serviceRegions: d.serviceRegions ?? [],
           vatNumber: d.vatNumber ?? null,
+          vatRegistered: !!d.vatNumber,
           insuranceDocumentUrl: d.insuranceDocumentUrl ?? null,
-          canProvideServices: true, // the admin vouches for it
+          canProvideServices: true,
         },
       });
-      if (d.documents && d.documents.length > 0) {
-        await tx.verification.create({
-          data: {
-            accountProfileId: profile.id,
-            type: "BUSINESS",
-            documents: d.documents,
-            status: "APPROVED",
-            reviewedBy: auth.accountProfileId,
-            reviewedAt: new Date(),
-          },
-        });
-      }
+      await tx.verification.create({
+        data: {
+          accountProfileId: profile.id,
+          type: "COMPANY_REGISTRATION",
+          documents: d.documents ?? [],
+          status: "APPROVED",
+          reviewedBy: auth.accountProfileId,
+          reviewedAt: new Date(),
+        },
+      });
       return { user, profile };
     });
 

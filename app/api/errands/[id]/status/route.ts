@@ -47,7 +47,7 @@ export async function POST(request: NextRequest, { params }: Params) {
       }
     }
 
-    const { updated, escrow } = await prisma.$transaction(async (tx) => {
+    const updated = await prisma.$transaction(async (tx) => {
       const changed = await tx.errandRequest.updateMany({
         where: { id, status: errand.status },
         data: {
@@ -66,21 +66,21 @@ export async function POST(request: NextRequest, { params }: Params) {
           toStatus: nextStatus,
         },
       });
-
-      let escrow: "RELEASED" | "REFUNDED" | null = null;
-      if (nextStatus === "COMPLETED") {
-        escrow = (await releaseEscrow(tx, id)) ? "RELEASED" : null;
-      } else if (nextStatus === "CANCELLED") {
-        escrow = (await refundEscrow(tx, id)) ? "REFUNDED" : null;
-      }
-
-      const updated = await tx.errandRequest.findUnique({ where: { id } });
-      return { updated, escrow };
+      return tx.errandRequest.findUnique({ where: { id } });
     });
 
-    // escrow: "RELEASED" = money paid to the provider, "REFUNDED" = returned
-    // to the customer, null = no held money (old-style job: customer pays
-    // via POST /api/errands/[id]/pay after completion).
+    // Money moves after the status change is saved. If Stripe is unavailable the job still
+    // completes/cancels and the daily cron retries the money movement (escrow stays HELD).
+    // escrow: "RELEASED" | "REFUNDED" | "PENDING" (will retry) | null (nothing held)
+    let escrow: "RELEASED" | "REFUNDED" | "PENDING" | null = null;
+    try {
+      if (nextStatus === "COMPLETED") escrow = (await releaseEscrow(id)) ? "RELEASED" : null;
+      else if (nextStatus === "CANCELLED") escrow = (await refundEscrow(id)) ? "REFUNDED" : null;
+    } catch (e) {
+      console.error("Escrow movement failed, will retry via cron:", id, e);
+      escrow = "PENDING";
+    }
+
     return NextResponse.json({ errand: updated, escrow });
   } catch (err) {
     return handleApiError(err);

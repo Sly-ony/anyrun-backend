@@ -32,7 +32,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     const verification = await prisma.verification.create({
       data: {
         accountProfileId: id,
-        type: "BUSINESS",
+        type: "COMPANY_REGISTRATION",
         documents,
         notes,
         status: "APPROVED", // admin-supplied, so no review needed

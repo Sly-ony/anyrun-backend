@@ -6,6 +6,7 @@ import { ApiError, handleApiError } from "@/lib/apiError";
 import { loadConversation, notifyNewMessage } from "@/lib/chat";
 import { asAddress } from "@/lib/json";
 import { hasApprovedCategoryVerification } from "@/lib/verificationRules";
+import { requireVerified } from "@/lib/verificationRequirements";
 
 interface Params {
   params: Promise<{ id: string; messageId: string }>;
@@ -17,6 +18,10 @@ export async function POST(request: NextRequest, { params }: Params) {
     const auth = await requireAuth(request);
     const me = auth.accountProfileId;
     const conv = await loadConversation(id, me);
+
+    // The provider accepting a price is taking the job (PROVIDER tier);
+    // the customer accepting is hiring (BASIC tier).
+    await requireVerified(auth, me === conv.providerId ? "PROVIDER" : "BASIC");
 
     if (conv.post && conv.post.status !== "OPEN") {
       throw new ApiError(409, "This post is closed.");
@@ -39,8 +44,6 @@ export async function POST(request: NextRequest, { params }: Params) {
     });
     if (active) throw new ApiError(409, "A job from this chat is already in progress.");
 
-    // Same verification gate as accepting an errand: if the post's job category
-    // needs verification, the provider must be approved for it.
     let categoryName = "General";
     if (conv.post) {
       const category = await prisma.jobCategory.findUnique({ where: { id: conv.post.categoryId } });
@@ -51,14 +54,14 @@ export async function POST(request: NextRequest, { params }: Params) {
           if (!verified) {
             throw new ApiError(
               403,
-              `The "${category.name}" category requires verification before this job can be agreed. Submit it via POST /api/account/job-categories/{categoryId}/verification.`
+              `The "${category.name}" category requires verification before this job can be agreed.`,
+              { code: "CATEGORY_VERIFICATION_REQUIRED", categoryId: category.id }
             );
           }
         }
       }
     }
 
-    // The errand needs a location: the post's, or else the customer's profile address.
     let location: Prisma.InputJsonValue;
     if (conv.post) {
       location = conv.post.location as Prisma.InputJsonValue;
@@ -87,7 +90,6 @@ export async function POST(request: NextRequest, { params }: Params) {
       : proposal.body ?? "Job agreed in chat.";
 
     const { errand, system, others } = await prisma.$transaction(async (tx) => {
-      // Claim the proposal first so two taps can't create two errands.
       const claimed = await tx.message.updateMany({
         where: { id: messageId, proposalStatus: "PENDING" },
         data: { proposalStatus: "ACCEPTED" },
@@ -130,9 +132,6 @@ export async function POST(request: NextRequest, { params }: Params) {
       });
       await tx.conversation.update({ where: { id }, data: { lastMessageAt: new Date() } });
 
-      // A NEED post is filled once one person is chosen: close it, and tell
-      // everyone else who responded. (An OFFER post stays open: a provider can
-      // agree jobs with several customers.)
       let others: { id: string; providerId: string }[] = [];
       if (conv.post?.type === "NEED") {
         await tx.post.update({ where: { id: conv.post.id }, data: { status: "CLOSED" } });
@@ -170,12 +169,7 @@ export async function POST(request: NextRequest, { params }: Params) {
       `Your price of £${amount.toFixed(2)} was accepted.`
     );
     for (const o of others) {
-      await notifyNewMessage(
-        o.providerId,
-        o.id,
-        "Post filled",
-        "The poster has chosen another provider for this post."
-      );
+      await notifyNewMessage(o.providerId, o.id, "Post filled", "The poster has chosen another provider for this post.");
     }
 
     return NextResponse.json({ errand, message: system }, { status: 201 });

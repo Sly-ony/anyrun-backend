@@ -6,6 +6,7 @@ import { requestPasswordResetSchema } from "@/lib/validation/passwordReset";
 import { sendEmail } from "@/lib/email";
 
 const TOKEN_TTL_MS = 60 * 60 * 1000; // 1 hour
+const GENERIC = "If an account with that email exists, a password reset link has been sent.";
 
 export async function POST(request: NextRequest) {
   try {
@@ -16,23 +17,14 @@ export async function POST(request: NextRequest) {
 
     const user = await prisma.user.findUnique({ where: { email } });
 
-    // Always the same response whether or not the email is registered —
-    // otherwise this endpoint becomes a way to enumerate real accounts.
-    const genericResponse = NextResponse.json({
-      message: "If an account with that email exists, a password reset link has been sent.",
-    });
-
-    if (!user) return genericResponse;
+    // Same response whether or not the email is registered, so accounts can't be enumerated.
+    if (!user) return NextResponse.json({ message: GENERIC });
 
     const rawToken = randomBytes(32).toString("hex");
     const tokenHash = createHash("sha256").update(rawToken).digest("hex");
 
     await prisma.passwordResetToken.create({
-      data: {
-        userId: user.id,
-        tokenHash,
-        expiresAt: new Date(Date.now() + TOKEN_TTL_MS),
-      },
+      data: { userId: user.id, tokenHash, expiresAt: new Date(Date.now() + TOKEN_TTL_MS) },
     });
 
     const resetUrl = `${process.env.PASSWORD_RESET_URL ?? "https://app.anyrun.co.uk/reset-password"}?token=${rawToken}`;
@@ -44,23 +36,14 @@ export async function POST(request: NextRequest) {
       });
     } catch (e) {
       console.error("Failed to send password reset email:", e);
-      // Still return the generic success response — don't leak delivery
-      // failures to the caller, and don't block on a mocked/best-effort send.
+      // Still return the generic response: don't leak delivery failures.
     }
 
-    // DEV CONVENIENCE ONLY: with no real email provider wired in yet (see
-    // lib/email.ts), the token would otherwise only be visible in server
-    // logs. Returning it here outside production makes the flow testable
-    // end-to-end without reading logs. Remove this block once a real
-    // provider is connected — it must never ship to production as-is.
-    if (process.env.NODE_ENV !== "production") {
-      return NextResponse.json({
-        message: "If an account with that email exists, a password reset link has been sent.",
-        devOnlyToken: rawToken,
-      });
+    // Local testing only: must be switched on explicitly and can never run in production.
+    if (process.env.DEV_RETURN_RESET_TOKEN === "true" && process.env.NODE_ENV !== "production") {
+      return NextResponse.json({ message: GENERIC, devOnlyToken: rawToken });
     }
-
-    return genericResponse;
+    return NextResponse.json({ message: GENERIC });
   } catch (err) {
     return handleApiError(err);
   }

@@ -3,12 +3,13 @@ import prisma from "@/lib/prisma";
 import { requireAuth } from "@/lib/guard";
 import { ApiError, handleApiError } from "@/lib/apiError";
 import { resolveDeliveryRequesterId } from "@/lib/deliveryAuth";
-import { chargeDeliveryJob } from "@/lib/deliveryPaymentService";
+import { createDeliveryCheckout } from "@/lib/deliveryPaymentService";
 
 interface Params {
   params: Promise<{ id: string }>;
 }
 
+// Returns a Stripe Checkout URL. The payment is recorded when Stripe's webhook confirms it.
 export async function POST(request: NextRequest, { params }: Params) {
   const { id } = await params;
   try {
@@ -25,9 +26,11 @@ export async function POST(request: NextRequest, { params }: Params) {
       throw new ApiError(409, "This delivery job has no assigned runner to pay yet.");
     }
 
-    const { payment } = await chargeDeliveryJob(job.id, requesterId, job.assigneeId);
+    const user = await prisma.user.findUnique({ where: { id: auth.userId } });
+    if (!user) throw new ApiError(404, "User not found.");
 
-    return NextResponse.json({ payment }, { status: 201 });
+    const { checkoutUrl, sessionId } = await createDeliveryCheckout(job.id, user.email, job.assigneeId);
+    return NextResponse.json({ checkoutUrl, sessionId }, { status: 201 });
   } catch (err) {
     return handleApiError(err);
   }

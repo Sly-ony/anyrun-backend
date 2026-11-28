@@ -2,17 +2,21 @@ import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
 import { requireAuth } from "@/lib/guard";
 import { ApiError, handleApiError } from "@/lib/apiError";
-import { fundErrand } from "@/lib/escrow";
+import { createFundingSession } from "@/lib/escrow";
 import { assertNoOpenErrandDispute } from "@/lib/disputeRules";
+import { requireVerified } from "@/lib/verificationRequirements";
 
 interface Params {
   params: Promise<{ id: string }>;
 }
 
+// Returns a Stripe Checkout URL. The job becomes funded (escrow HELD) when Stripe's webhook
+// confirms the payment: poll GET /api/errands/{id} until escrowStatus is "HELD".
 export async function POST(request: NextRequest, { params }: Params) {
   const { id } = await params;
   try {
     const auth = await requireAuth(request);
+    await requireVerified(auth, "BASIC");
 
     const errand = await prisma.errandRequest.findUnique({ where: { id } });
     if (!errand) throw new ApiError(404, "Job not found.");
@@ -25,8 +29,11 @@ export async function POST(request: NextRequest, { params }: Params) {
 
     await assertNoOpenErrandDispute(id);
 
-    const { order, payment } = await fundErrand(errand);
-    return NextResponse.json({ order, payment }, { status: 201 });
+    const user = await prisma.user.findUnique({ where: { id: auth.userId } });
+    if (!user) throw new ApiError(404, "User not found.");
+
+    const { checkoutUrl, sessionId } = await createFundingSession(errand, user.email);
+    return NextResponse.json({ checkoutUrl, sessionId }, { status: 201 });
   } catch (err) {
     return handleApiError(err);
   }

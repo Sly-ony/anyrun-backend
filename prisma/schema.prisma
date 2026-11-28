@@ -1,13 +1,14 @@
 // ============================================================================
-// Anyrun — Prisma Schema (PostgreSQL / Supabase)
-
+// Anyrun: Prisma Schema (PostgreSQL / Supabase)
+// Replace your prisma/schema.prisma with this whole file.
+// ============================================================================
 
 generator client {
   provider = "prisma-client-js"
 }
 
 datasource db {
-  provider  = "postgresql"
+  provider = "postgresql"
 }
 
 // ----------------------------------------------------------------------------
@@ -19,32 +20,29 @@ enum AccountType {
   RUNNER
   BUSINESS_BUYER
   BUSINESS_SUPPLIER
-  CLEANING_PROVIDER // admin-designated, singleton — enforced at application layer
+  CLEANING_PROVIDER
 }
 
-// Derived automatically from an account's roles at sign-up (BUSINESS if any
-// of BUSINESS_BUYER/BUSINESS_SUPPLIER is selected, INDIVIDUAL otherwise) —
-// not a separate question the client has to ask. Drives whether business
-// verification is required before the account can transact as a business.
 enum AccountKind {
   INDIVIDUAL
   BUSINESS
 }
 
-// Orthogonal to marketplace `roles` (AccountType) — an account can be, say,
-// an INDIVIDUAL_CUSTOMER *and* a DEVELOPER admin at the same time. Null means
-// "not an admin at all". Permission matrix lives in lib/adminPermissions.ts.
 enum AdminRole {
-  SUPER_ADMIN // full access, including admin management and commission rates
-  EDITOR // blog + advert content only
-  SUPPORT // user visibility/suspension + disputes only
-  DEVELOPER // everything SUPER_ADMIN can do EXCEPT admin management and commission rate edits
+  SUPER_ADMIN
+  EDITOR
+  SUPPORT
+  DEVELOPER
 }
 
 enum VerificationType {
-  BUSINESS // proves the account is a legitimate business
-  JOB_CATEGORY // proves eligibility to do a specific kind of job (see JobCategory)
-  PROVIDER_COMPLIANCE // VAT number + business insurance, for anyone who provides a service
+  BUSINESS                   // legacy: no longer counts toward any requirement
+  JOB_CATEGORY               // trade certificate for one category
+  PROVIDER_COMPLIANCE        // legacy VAT + insurance (still counts as insurance)
+  IDENTITY_DOCUMENT          // individuals, basic tier
+  RIGHT_TO_WORK              // individuals, provider tier
+  PUBLIC_LIABILITY_INSURANCE // everyone providing work, provider tier
+  COMPANY_REGISTRATION       // businesses, basic tier
 }
 
 enum VerificationStatus {
@@ -132,6 +130,7 @@ enum PaymentSourceType {
   DELIVERY_JOB
   CLEANING_BOOKING
 }
+
 enum AccountSource {
   USER  // registered by the account holder
   ADMIN // created by a super admin from the dashboard
@@ -151,12 +150,11 @@ enum ProposalStatus {
 }
 
 enum EscrowStatus {
-  NONE      // old-style order, paid directly after completion
-  HELD      // customer paid, platform is holding the money
-  RELEASED  // paid out to the provider's wallet
-  REFUNDED  // returned to the customer
+  NONE     // old-style order, paid directly after completion
+  HELD     // customer paid, platform is holding the money
+  RELEASED // paid out to the provider through Stripe
+  REFUNDED // returned to the customer
 }
-
 
 // ----------------------------------------------------------------------------
 // Core identity
@@ -166,7 +164,7 @@ model User {
   id            String   @id @default(cuid())
   email         String   @unique
   phone         String?  @unique
-  passwordHash  String? // null when the user authenticates via OAuth only
+  passwordHash  String?
   oauthProvider String?
   oauthId       String?
   name          String
@@ -178,53 +176,62 @@ model User {
 }
 
 model AccountProfile {
-  id            String        @id @default(cuid())
-  userId        String        @unique
-  user          User          @relation(fields: [userId], references: [id])
-  roles         AccountType[]
-  bio String? // short "about me", editable by the user
-  accountKind   AccountKind   // derived from roles at sign-up — see the enum comment
-  // Comprehensive address, required of every account at sign-up (not the
-  // same thing as serviceRegions below, which is "areas I operate in" and
-  // only meaningful for a RUNNER/BUSINESS_SUPPLIER — this is "where I am").
-  // AddressInput shape, see lib/validation/shared.ts.
+  id       String        @id @default(cuid())
+  userId   String        @unique
+  user     User          @relation(fields: [userId], references: [id])
+  roles    AccountType[]
+  bio      String?
+  accountKind AccountKind
+
+  // Full street address, required at sign-up (AddressInput shape)
   address Json?
+
   conversationsAsCustomer Conversation[] @relation("ConversationCustomer")
   conversationsAsProvider Conversation[] @relation("ConversationProvider")
   messagesSent            Message[]      @relation("MessageSender")
-  businessName  String? // required if accountKind = BUSINESS
-  businessAddress Json? // required if accountKind = BUSINESS — same AddressInput shape as `address`
-    vatNumber            String?  // step 3, providers only
-  insuranceDocumentUrl String?  // step 3, providers only (Vercel Blob URL)
-  canProvideServices   Boolean  @default(false) // set true only when admin approves PROVIDER_COMPLIANCE
-  serviceRegions Json     @default("[]") // Location[] shape, see lib/validation/shared.ts — regions this runner/supplier actively serves
-  isActive      Boolean       @default(true) // false = suspended (see suspension fields) or the CLEANING_PROVIDER singleton gate
-  adminRole     AdminRole? // null = not an admin. First one is bootstrapped via prisma/seed.ts; SUPER_ADMIN grants the rest via POST /api/admin/admins
-  // Job categories this RUNNER has opted into working. Any category with
-  // JobCategory.requiresVerification = true also needs an APPROVED
-  // Verification (type JOB_CATEGORY) before an errand in it can be accepted.
+
+  businessName    String?
+  businessAddress Json?
+
+  // Business details
+  companyRegistrationNumber String?  // mandatory for businesses (validated, region derived from prefix)
+  vatNumber                 String?  // optional
+  vatRegistered             Boolean  @default(false) // public badge, set when the company is approved with a VAT number
+
+  insuranceDocumentUrl String? // legacy
+  canProvideServices   Boolean @default(false) // legacy flag
+
+  serviceRegions Json @default("[]")
+
+  isActive  Boolean    @default(true)
+  adminRole AdminRole?
+
   jobCategoryIds String[]
-  suspensionReason String? // set by a SUPPORT/DEVELOPER/SUPER_ADMIN admin
-  suspendedAt   DateTime?
-  suspendedBy   String? // the admin's AccountProfile.id
+
+  suspensionReason String?
+  suspendedAt      DateTime?
+  suspendedBy      String?
+
   source           AccountSource @default(USER)
-  createdByAdminId String?  // the super admin's AccountProfile.id, when source = ADMIN
-  deletedAt        DateTime? // soft delete (admin-added businesses only)
-  createdAt     DateTime      @default(now())
-  updatedAt     DateTime      @updatedAt
+  createdByAdminId String?
+  deletedAt        DateTime?
+
+  // Stripe Connect Express account: where provider payouts go
+  stripeAccountId        String?  @unique
+  stripePayoutsEnabled   Boolean  @default(false)
+  stripeDetailsSubmitted Boolean  @default(false)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   // Errand flow
   errandRequestsPosted   ErrandRequest[] @relation("ErrandCustomer")
   errandRequestsAccepted ErrandRequest[] @relation("ErrandRunner")
 
-  // RFQ / procurement flow
-  rfqsPosted        RFQ[]        @relation("RFQBuyer")
-  quotationsSubmitted Quotation[] @relation("QuotationSupplier")
-
-  // Catalog
-  catalogItems CatalogItem[] @relation("CatalogSupplier")
-
-  // Cleaning (as customer, or as the single reserved provider)
+  // Legacy flows (no routes use these any more; kept so existing data and types keep working)
+  rfqsPosted                 RFQ[]             @relation("RFQBuyer")
+  quotationsSubmitted        Quotation[]       @relation("QuotationSupplier")
+  catalogItems               CatalogItem[]     @relation("CatalogSupplier")
   cleaningBookingsAsCustomer CleaningBooking[] @relation("CleaningCustomer")
   cleaningBookingsAsProvider CleaningBooking[] @relation("CleaningProvider")
 
@@ -232,25 +239,11 @@ model AccountProfile {
   ordersAsPayer OrderTx[] @relation("OrderPayer")
   ordersAsPayee OrderTx[] @relation("OrderPayee")
 
-  // Delivery jobs run by the founder's own logistics accounts
   deliveryJobsAssigned DeliveryJob[] @relation("DeliveryAssignee")
 
   notifications Notification[] @relation("NotificationRecipient")
 
-  // Business / job-category verification submissions
   verifications Verification[] @relation("AccountVerifications")
-
-  // Wallet: a running balance funded by deposits (top-ups via Paystack/
-  // Flutterwave) and by earnings auto-credited when an Order/DeliveryJob/
-  // CleaningBooking payment succeeds (see lib/wallet.ts). Withdrawals debit
-  // it out to a saved PayoutMethod. NOT currently spendable at checkout —
-  // errand/RFQ/catalog/cleaning payments still go through the existing mock
-  // provider directly; see docs/USER_API.md's Wallet section for that gap.
-  walletBalance   Float            @default(0)
-  payoutMethods   PayoutMethod[]
-  deposits        Deposit[]
-  withdrawals     Withdrawal[]
-  walletTransactions WalletTransaction[]
 
   posts Post[]
 }
@@ -259,14 +252,6 @@ model AccountProfile {
 // Job categories + verification
 // ----------------------------------------------------------------------------
 
-// The managed list of job types a RUNNER can pick from when choosing what
-// work they want to do. `requiresVerification` is the column the founder
-// flagged: some categories (e.g. anything involving valuables, vulnerable
-// people, or specialist skills) require proof before a runner can accept
-// jobs in them; others don't. Deliberately its own collection rather than
-// reusing ErrandRequest.category's free-text field, so this list can be
-// curated and each entry can carry a verification requirement — the two are
-// kept in sync by name (see lib/verificationRules.ts).
 model JobCategory {
   id                   String   @id @default(cuid())
   name                 String   @unique
@@ -279,33 +264,23 @@ model JobCategory {
   verifications Verification[]
   posts         Post[]
 
-  // Self-referential category relationships (e.g. Cleaning <-> Laundry),
-  // used for the 5% "related" slice of the discovery feed — see
-  // lib/feed.ts. Stored as one row per pair in RelatedJobCategory; which
-  // side is "A" vs "B" doesn't matter, lib/feed.ts checks both directions.
   relatedAsA RelatedJobCategory[] @relation("CategoryA")
   relatedAsB RelatedJobCategory[] @relation("CategoryB")
 }
 
-// One row per related pair. Deliberately not a plain self many-to-many
-// (`related JobCategory[]`) so admin-added relationships can later carry
-// their own metadata (added-by, strength, etc.) without a schema change —
-// and because Prisma's implicit many-to-many doesn't support a composite
-// unique constraint the way this explicit join does.
 model RelatedJobCategory {
-  id           String      @id @default(cuid())
-  categoryAId  String
-  categoryA    JobCategory @relation("CategoryA", fields: [categoryAId], references: [id])
-  categoryBId  String
-  categoryB    JobCategory @relation("CategoryB", fields: [categoryBId], references: [id])
-  createdAt    DateTime    @default(now())
+  id          String      @id @default(cuid())
+  categoryAId String
+  categoryA   JobCategory @relation("CategoryA", fields: [categoryAId], references: [id])
+  categoryBId String
+  categoryB   JobCategory @relation("CategoryB", fields: [categoryBId], references: [id])
+  createdAt   DateTime    @default(now())
 
   @@unique([categoryAId, categoryBId])
 }
 
 model Conversation {
   id                 String         @id @default(cuid())
-  // Fixed roles per chat: the customer pays, the provider does the work.
   customerId         String
   customer           AccountProfile @relation("ConversationCustomer", fields: [customerId], references: [id])
   providerId         String
@@ -333,10 +308,10 @@ model Message {
   type           MessageType     @default(TEXT)
   body           String?
   attachmentUrls String[]
-  flagged        Boolean         @default(false) // contact details were hidden, or off-platform payment was mentioned
-  amount         Float?          // PRICE_PROPOSAL only
-  proposalStatus ProposalStatus? // PRICE_PROPOSAL only
-  errandId       String?         // set on an accepted proposal and on its SYSTEM message
+  flagged        Boolean         @default(false)
+  amount         Float?
+  proposalStatus ProposalStatus?
+  errandId       String?
   createdAt      DateTime        @default(now())
   updatedAt      DateTime        @updatedAt
 
@@ -344,8 +319,7 @@ model Message {
   @@index([conversationId, updatedAt])
 }
 
-// The unmasked text of a chat message whose contact details were hidden.
-// Only the admin case file reads this; it is never returned to the chat users.
+// Unmasked text of a chat message whose contact details were hidden (admins only).
 model MessageOriginal {
   messageId String   @id
   body      String
@@ -355,9 +329,9 @@ model MessageOriginal {
 model Review {
   id        String   @id @default(cuid())
   errandId  String
-  authorId  String // who wrote it
-  targetId  String // who it is about
-  rating    Int // 1 to 5
+  authorId  String
+  targetId  String
+  rating    Int
   comment   String?
   createdAt DateTime @default(now())
 
@@ -365,38 +339,33 @@ model Review {
   @@index([targetId, createdAt])
 }
 
-// A verification submission: either "prove this account is a real business"
-// or "prove this runner is eligible for this specific job category". One
-// row per submission/resubmission attempt.
+// One row per submitted checklist item (or resubmission).
 model Verification {
-  id               String              @id @default(cuid())
+  id               String             @id @default(cuid())
   accountProfileId String
-  accountProfile   AccountProfile      @relation("AccountVerifications", fields: [accountProfileId], references: [id])
+  accountProfile   AccountProfile     @relation("AccountVerifications", fields: [accountProfileId], references: [id])
   type             VerificationType
-  jobCategoryId    String? // set when type = JOB_CATEGORY
-  jobCategory      JobCategory?        @relation(fields: [jobCategoryId], references: [id])
-  status           VerificationStatus  @default(PENDING)
-  documents        Json // StoredVerificationDocument[] shape — [{ title, url }], see lib/json.ts
-  notes            String? // submitter's own notes, if any
+  jobCategoryId    String?
+  jobCategory      JobCategory?       @relation(fields: [jobCategoryId], references: [id])
+  status           VerificationStatus @default(PENDING)
+  documents        Json               // [{ title, url }]
+  documentType     String?            // IDENTITY_DOCUMENT: PASSPORT | DRIVING_LICENCE | IMMIGRATION_RESIDENCY
+  expiresAt        DateTime?          // optional, insurance only
+  reminderSentAt   DateTime?          // set when the 14-day expiry reminder was sent
+  notes            String?
   rejectionReason  String?
-  reviewedBy       String? // reviewing admin's AccountProfile.id
-  submittedAt      DateTime            @default(now())
+  reviewedBy       String?
+  submittedAt      DateTime           @default(now())
   reviewedAt       DateTime?
 }
 
 // ----------------------------------------------------------------------------
-// Discovery posts + weighted feed
+// Discovery posts
 // ----------------------------------------------------------------------------
 
-// A lightweight "I need X" / "I offer X" post, tagged to an admin-curated
-// JobCategory. Deliberately separate from ErrandRequest/RFQ/CatalogItem —
-// those are transactional (accept/quote/pay a specific job), this is pure
-// discovery: "who's out there needing or offering this kind of work". A
-// post can exist with no transaction ever happening against it. See
-// lib/feed.ts for how NEED/OFFER posts get mixed into the weighted feed.
 enum PostType {
-  NEED // "I need this service" — posted by whoever selected "need a service"
-  OFFER // "I offer this service" — posted by whoever selected "provide a service"
+  NEED
+  OFFER
 }
 
 enum PostStatus {
@@ -405,90 +374,87 @@ enum PostStatus {
 }
 
 model Post {
-  id          String      @id @default(cuid())
-  type        PostType
-  authorId    String
-  author      AccountProfile @relation(fields: [authorId], references: [id])
-  categoryId  String
-  category    JobCategory @relation(fields: [categoryId], references: [id])
-  title       String
-  description String
+  id            String         @id @default(cuid())
+  type          PostType
+  authorId      String
+  author        AccountProfile @relation(fields: [authorId], references: [id])
+  categoryId    String
+  category      JobCategory    @relation(fields: [categoryId], references: [id])
+  title         String
+  description   String
   conversations Conversation[]
-  tags        String[] // free-text, author-supplied — used for the "related" feed slice alongside category relationships
-  location    Json // Location shape, see lib/validation/shared.ts
-  status      PostStatus  @default(OPEN)
-  createdAt   DateTime    @default(now())
-  updatedAt   DateTime    @updatedAt
+  tags          String[]
+  location      Json
+  status        PostStatus     @default(OPEN)
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
 }
 
 // ----------------------------------------------------------------------------
-// A. Errand / go-get-this-for-me flow
+// Errands
 // ----------------------------------------------------------------------------
 
 model ErrandRequest {
-  id          String       @id @default(cuid())
-  customerId  String
-  customer    AccountProfile @relation("ErrandCustomer", fields: [customerId], references: [id])
-  description String
-  category    String
-  location    Json // Location shape — see lib/validation/shared.ts
-  budget      Float?
-  photos      String[]
-  deadline    DateTime?
-  status      ErrandStatus @default(OPEN)
-  runnerId    String?
-  agreedPrice    Float?   // set when the errand was created from an accepted chat price
-  sourcePostId   String?  // loose reference to the Post it came from
-  conversationId String?  // loose reference to the chat it was agreed in
-  runner      AccountProfile? @relation("ErrandRunner", fields: [runnerId], references: [id])
-  deliveredAt    DateTime? // when the provider marked it delivered
-  reminderSentAt DateTime? // 72-hour reminder sent to the customer
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
+  id             String         @id @default(cuid())
+  customerId     String
+  customer       AccountProfile @relation("ErrandCustomer", fields: [customerId], references: [id])
+  description    String
+  category       String
+  location       Json
+  budget         Float?
+  photos         String[]
+  deadline       DateTime?
+  status         ErrandStatus   @default(OPEN)
+  runnerId       String?
+  agreedPrice    Float?
+  sourcePostId   String?
+  conversationId String?
+  runner         AccountProfile? @relation("ErrandRunner", fields: [runnerId], references: [id])
+  deliveredAt    DateTime?
+  reminderSentAt DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
 
   order       OrderTx?
   deliveryJob DeliveryJob?
 }
 
 // ----------------------------------------------------------------------------
-// B. B2B procurement / quotation flow
+// Legacy flows (RFQ / catalog / cleaning): no routes use these now.
+// You can remove these four models later in a separate migration.
 // ----------------------------------------------------------------------------
 
 model RFQ {
-  id                 String        @id @default(cuid())
+  id                 String         @id @default(cuid())
   buyerId            String
   buyer              AccountProfile @relation("RFQBuyer", fields: [buyerId], references: [id])
   title              String?
-  lineItems          Json          @default("[]") // RFQLineItem[] shape
-  region             Json // Location shape
+  lineItems          Json           @default("[]")
+  region             Json
   deadline           DateTime?
-  status             RFQStatus     @default(OPEN)
+  status             RFQStatus      @default(OPEN)
   awardedQuotationId String?
-  createdAt          DateTime      @default(now())
-  updatedAt          DateTime      @updatedAt
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
 
   quotations Quotation[]
 }
 
 model Quotation {
-  id         String              @id @default(cuid())
+  id         String          @id @default(cuid())
   rfqId      String
-  rfq        RFQ                 @relation(fields: [rfqId], references: [id])
+  rfq        RFQ             @relation(fields: [rfqId], references: [id])
   supplierId String
-  supplier   AccountProfile      @relation("QuotationSupplier", fields: [supplierId], references: [id])
-  lineItems  Json                @default("[]") // QuotationLineItem[] shape
+  supplier   AccountProfile  @relation("QuotationSupplier", fields: [supplierId], references: [id])
+  lineItems  Json            @default("[]")
   totalPrice Float?
   notes      String?
-  status     QuotationStatus     @default(SUBMITTED)
-  createdAt  DateTime            @default(now())
-  updatedAt  DateTime            @updatedAt
+  status     QuotationStatus @default(SUBMITTED)
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
 
   order OrderTx?
 }
-
-// ----------------------------------------------------------------------------
-// C. Supplier catalog / marketplace browse flow
-// ----------------------------------------------------------------------------
 
 model CatalogItem {
   id          String         @id @default(cuid())
@@ -500,7 +466,7 @@ model CatalogItem {
   price       Float
   currency    String         @default("GBP")
   photos      String[]
-  region      Json // Location shape
+  region      Json
   isAvailable Boolean        @default(true)
   createdAt   DateTime       @default(now())
   updatedAt   DateTime       @updatedAt
@@ -508,131 +474,126 @@ model CatalogItem {
   orders OrderTx[]
 }
 
-// ----------------------------------------------------------------------------
-// D. Cleaning / facility management (exclusive vertical)
-// ----------------------------------------------------------------------------
-
 model CleaningBooking {
-  id             String                 @id @default(cuid())
-  customerId     String
-  customer       AccountProfile         @relation("CleaningCustomer", fields: [customerId], references: [id])
-  providerId     String // must resolve to the single active CLEANING_PROVIDER profile
-  provider       AccountProfile         @relation("CleaningProvider", fields: [providerId], references: [id])
-  serviceScope   CleaningServiceScope
-  address        Json? // Location shape
-  scheduledDate  DateTime
-  notes          String?
-  price          Float?
-  status         CleaningBookingStatus  @default(PENDING)
-  createdAt      DateTime               @default(now())
-  updatedAt      DateTime               @updatedAt
+  id            String                @id @default(cuid())
+  customerId    String
+  customer      AccountProfile        @relation("CleaningCustomer", fields: [customerId], references: [id])
+  providerId    String
+  provider      AccountProfile        @relation("CleaningProvider", fields: [providerId], references: [id])
+  serviceScope  CleaningServiceScope
+  address       Json?
+  scheduledDate DateTime
+  notes         String?
+  price         Float?
+  status        CleaningBookingStatus @default(PENDING)
+  createdAt     DateTime              @default(now())
+  updatedAt     DateTime              @updatedAt
 
-  order   OrderTx? // the CLEANING_BOOKING payment, via OrderTx.sourceCleaningBookingId
-  payment Payment? // back-relation required by Postgres for Payment.cleaningBooking
+  order   OrderTx?
+  payment Payment?
 }
 
 // ----------------------------------------------------------------------------
-// Money: orders, delivery, payments
+// Money: orders, delivery, payments (Stripe)
 // ----------------------------------------------------------------------------
 
-// Named OrderTx (not "Order") to avoid clashing with reserved/likely-taken names
-// in generated clients; represents the doc's "Order / Transaction" entity.
 model OrderTx {
-  id               String          @id @default(cuid())
-  sourceType       OrderSourceType
+  id         String          @id @default(cuid())
+  sourceType OrderSourceType
 
-  // Exactly one of these should be set, matching sourceType.
-  sourceErrandId    String? @unique
-  sourceErrand      ErrandRequest? @relation(fields: [sourceErrandId], references: [id])
-  sourceQuotationId String? @unique
-  sourceQuotation   Quotation?     @relation(fields: [sourceQuotationId], references: [id])
-  sourceCatalogItemId String?
-  sourceCatalogItem   CatalogItem? @relation(fields: [sourceCatalogItemId], references: [id])
-  sourceCleaningBookingId String? @unique
+  sourceErrandId          String?          @unique
+  sourceErrand            ErrandRequest?   @relation(fields: [sourceErrandId], references: [id])
+  sourceQuotationId       String?          @unique
+  sourceQuotation         Quotation?       @relation(fields: [sourceQuotationId], references: [id])
+  sourceCatalogItemId     String?
+  sourceCatalogItem       CatalogItem?     @relation(fields: [sourceCatalogItemId], references: [id])
+  sourceCleaningBookingId String?          @unique
   sourceCleaningBooking   CleaningBooking? @relation(fields: [sourceCleaningBookingId], references: [id])
 
   escrowStatus   EscrowStatus @default(NONE)
   refundedAmount Float        @default(0)
 
-  amount           Float // gross amount paid by the payer
-  commissionRate   Float // e.g. 0.1 for 10% — sourced from a settings/config table, not hardcoded
-  commissionAmount Float // amount - commissionAmount = payout to payee
+  amount           Float // gross amount paid by the customer
+  commissionRate   Float
+  commissionAmount Float
   payerId          String
-  payer            AccountProfile  @relation("OrderPayer", fields: [payerId], references: [id])
+  payer            AccountProfile @relation("OrderPayer", fields: [payerId], references: [id])
   payeeId          String
-  payee            AccountProfile  @relation("OrderPayee", fields: [payeeId], references: [id])
-  paymentStatus    PaymentStatus   @default(PENDING)
-  createdAt        DateTime        @default(now())
-  updatedAt        DateTime        @updatedAt
+  payee            AccountProfile @relation("OrderPayee", fields: [payeeId], references: [id])
+  paymentStatus    PaymentStatus  @default(PENDING)
+
+  // Stripe references
+  stripePaymentIntentId String?
+  stripeChargeId        String?
+  stripeTransferId      String?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 
   payment Payment?
 }
 
-// Separate from OrderTx: pickup + delivery fulfilled by the founder's own
-// logistics company, billed as its own fee distinct from platform commission.
 model DeliveryJob {
-  id              String         @id @default(cuid())
-  errandRequestId String?        @unique
-  errandRequest   ErrandRequest? @relation(fields: [errandRequestId], references: [id])
-  relatedOrderId  String? // e.g. links to the RFQ/catalog OrderTx being delivered
-  pickupAddress   Json // Location shape
-  dropoffAddress  Json // Location shape
+  id              String          @id @default(cuid())
+  errandRequestId String?         @unique
+  errandRequest   ErrandRequest?  @relation(fields: [errandRequestId], references: [id])
+  relatedOrderId  String?
+  pickupAddress   Json
+  dropoffAddress  Json
   deliveryFee     Float
-  status          DeliveryStatus @default(REQUESTED)
-  assigneeId      String? // staff/runner from the founder's delivery company
+  status          DeliveryStatus  @default(REQUESTED)
+  assigneeId      String?
   assignee        AccountProfile? @relation("DeliveryAssignee", fields: [assigneeId], references: [id])
   scheduledAt     DateTime?
-  createdAt       DateTime       @default(now())
-  updatedAt       DateTime       @updatedAt
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
 
   payment Payment?
 }
 
-// Generic payment ledger entry. Points at exactly one of Order / DeliveryJob /
-// CleaningBooking (enforced in application logic) so all platform-processed
-// money — including the commission split — is auditable in one place.
 model Payment {
-  id                String            @id @default(cuid())
-  sourceType        PaymentSourceType
+  id         String            @id @default(cuid())
+  sourceType PaymentSourceType
 
-  orderId           String?  @unique
-  order             OrderTx? @relation(fields: [orderId], references: [id])
-  deliveryJobId     String?  @unique
-  deliveryJob       DeliveryJob? @relation(fields: [deliveryJobId], references: [id])
-  cleaningBookingId String?  @unique
+  orderId           String?          @unique
+  order             OrderTx?         @relation(fields: [orderId], references: [id])
+  deliveryJobId     String?          @unique
+  deliveryJob       DeliveryJob?     @relation(fields: [deliveryJobId], references: [id])
+  cleaningBookingId String?          @unique
   cleaningBooking   CleaningBooking? @relation(fields: [cleaningBookingId], references: [id])
 
-  amount            Float
-  commissionAmount  Float?  // populated when sourceType is ORDER
-  deliveryFee       Float?  // populated when sourceType is DELIVERY_JOB
-  status            PaymentStatus @default(PENDING)
-  provider          String        @default("mock") // swap for real gateway later
-  providerRef       String?
-  paidAt            DateTime?
-  createdAt         DateTime      @default(now())
-  updatedAt         DateTime      @updatedAt
+  amount           Float
+  commissionAmount Float?
+  deliveryFee      Float?
+  status           PaymentStatus @default(PENDING)
+  provider         String        @default("mock") // new rows are written as "stripe"
+  providerRef      String?       // Stripe PaymentIntent id
+  stripeTransferId String?       // set for delivery-fee payments
+  paidAt           DateTime?
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
 }
 
 // ----------------------------------------------------------------------------
-// Notifications (region-matched)
+// Notifications
 // ----------------------------------------------------------------------------
 
 model Notification {
-  id              String           @id @default(cuid())
-  recipientId     String
-  recipient       AccountProfile   @relation("NotificationRecipient", fields: [recipientId], references: [id])
-  type            NotificationType
-  title           String
-  message         String
-  relatedErrandId String?
-  relatedRFQId    String?
+  id                    String           @id @default(cuid())
+  recipientId           String
+  recipient             AccountProfile   @relation("NotificationRecipient", fields: [recipientId], references: [id])
+  type                  NotificationType
+  title                 String
+  message               String
+  relatedErrandId       String?
+  relatedRFQId          String?
   relatedConversationId String?
-  isRead          Boolean          @default(false)
-  createdAt       DateTime         @default(now())
+  isRead                Boolean          @default(false)
+  createdAt             DateTime         @default(now())
 }
 
 // ----------------------------------------------------------------------------
-// Admin: content (EDITOR), disputes (SUPPORT), commission rates (SUPER_ADMIN)
+// Admin: content, disputes, commission rates
 // ----------------------------------------------------------------------------
 
 enum BlogPostStatus {
@@ -641,16 +602,16 @@ enum BlogPostStatus {
 }
 
 model BlogPost {
-  id             String         @id @default(cuid())
-  title          String
-  slug           String         @unique
-  content        String
-  coverImageUrl  String?
-  status         BlogPostStatus @default(DRAFT)
-  authorId       String // the EDITOR/DEVELOPER/SUPER_ADMIN who wrote it
-  publishedAt    DateTime?
-  createdAt      DateTime       @default(now())
-  updatedAt      DateTime       @updatedAt
+  id            String         @id @default(cuid())
+  title         String
+  slug          String         @unique
+  content       String
+  coverImageUrl String?
+  status        BlogPostStatus @default(DRAFT)
+  authorId      String
+  publishedAt   DateTime?
+  createdAt     DateTime       @default(now())
+  updatedAt     DateTime       @updatedAt
 }
 
 model AdvertPost {
@@ -658,7 +619,7 @@ model AdvertPost {
   title     String
   imageUrl  String
   linkUrl   String?
-  placement String? // free text, e.g. "home_banner", "catalog_sidebar" — no fixed taxonomy yet
+  placement String?
   startDate DateTime?
   endDate   DateTime?
   isActive  Boolean   @default(true)
@@ -686,15 +647,15 @@ enum DisputeStatus {
 model Dispute {
   id              String             @id @default(cuid())
   raisedById      String
-  againstId       String? // the other party, if there is one
+  againstId       String?
   relatedType     DisputeRelatedType
-  relatedId       String? // loose reference — id of the Order/ErrandRequest/etc., not an enforced relation
+  relatedId       String?
   subject         String
   description     String
   status          DisputeStatus      @default(OPEN)
-  assignedToId    String? // a SUPPORT/DEVELOPER/SUPER_ADMIN admin
+  assignedToId    String?
   resolutionNotes String?
-  evidenceUrls String[] // screenshots / photos supplied by the person who raised it
+  evidenceUrls    String[]
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
   resolvedAt      DateTime?
@@ -703,7 +664,7 @@ model Dispute {
 model ErrandEvent {
   id         String        @id @default(cuid())
   errandId   String
-  actorId    String? // AccountProfile.id; null for system events
+  actorId    String?
   fromStatus ErrandStatus?
   toStatus   ErrandStatus
   note       String?
@@ -712,11 +673,6 @@ model ErrandEvent {
   @@index([errandId, createdAt])
 }
 
-
-
-// One row per OrderSourceType. A missing row means "use the env var default"
-// (see lib/commission.ts) — this table only holds explicit overrides, so
-// there's nothing to seed before the first admin sets one.
 model CommissionRate {
   id         String          @id @default(cuid())
   sourceType OrderSourceType @unique
@@ -726,135 +682,25 @@ model CommissionRate {
 }
 
 // ----------------------------------------------------------------------------
-// Wallet: deposits, withdrawals, payout methods (Paystack + Flutterwave)
-// ----------------------------------------------------------------------------
-
-enum PaymentGateway {
-  PAYSTACK
-  FLUTTERWAVE
-}
-
-enum DepositStatus {
-  PENDING
-  COMPLETED
-  FAILED
-}
-
-enum WithdrawalStatus {
-  PENDING // created, transfer request not yet confirmed accepted by the gateway
-  PROCESSING // gateway accepted the transfer request; awaiting its webhook
-  COMPLETED
-  FAILED
-}
-
-enum WalletTransactionType {
-  DEPOSIT // credit, from a completed Deposit
-  EARNING // credit, auto-applied when an Order/DeliveryJob/CleaningBooking payment succeeds
-  WITHDRAWAL // debit, when a Withdrawal is first created (reserved immediately, not on completion)
-  WITHDRAWAL_REVERSAL // credit, when a PROCESSING/PENDING Withdrawal ends up FAILED and funds are returned
-}
-
-// A saved payout destination. Creating one immediately registers a transfer
-// recipient with the chosen gateway (Paystack's /transferrecipient or
-// Flutterwave's beneficiary equivalent) so withdrawal time is just "transfer
-// to this already-known recipient", not a two-step process per withdrawal.
-model PayoutMethod {
-  id                    String         @id @default(cuid())
-  accountProfileId      String
-  accountProfile        AccountProfile @relation(fields: [accountProfileId], references: [id])
-  provider              PaymentGateway? // legacy/unused: payouts are manual now (admin pays by bank transfer), no gateway recipient is registered
-  accountName           String
-  accountNumber         String
-  bankCode              String // UK sort code (e.g. "20-00-00") for a UK account
-  bankName              String
-  currency              String         @default("GBP")
-  isDefault             Boolean        @default(false)
-  providerRecipientCode String? // Paystack's recipient_code / Flutterwave's equivalent, cached at creation
-  createdAt             DateTime       @default(now())
-  updatedAt             DateTime       @updatedAt
-
-  withdrawals Withdrawal[]
-}
-
-model Deposit {
-  id                String         @id @default(cuid())
-  accountProfileId  String
-  accountProfile    AccountProfile @relation(fields: [accountProfileId], references: [id])
-  provider          PaymentGateway
-  amount            Float
-  currency          String         @default("GBP")
-  status            DepositStatus  @default(PENDING)
-  reference         String         @unique // our tx_ref, sent to the gateway and echoed back on its webhook
-  providerReference String? // the gateway's own transaction id, once known
-  checkoutUrl       String? // the hosted payment page link returned at initialization
-  paidAt            DateTime?
-  createdAt         DateTime       @default(now())
-  updatedAt         DateTime       @updatedAt
-}
-
-model Withdrawal {
-  id               String           @id @default(cuid())
-  accountProfileId String
-  accountProfile   AccountProfile   @relation(fields: [accountProfileId], references: [id])
-  provider         PaymentGateway? // legacy/unused: payouts are manual now
-  payoutMethodId   String
-  payoutMethod     PayoutMethod     @relation(fields: [payoutMethodId], references: [id])
-  amount           Float
-  currency         String           @default("GBP")
-  status           WithdrawalStatus @default(PENDING)
-  reference        String           @unique
-  providerTransferId String? // legacy/unused: only set by the old automated-transfer flow
-  failureReason    String? // rejection reason, when an admin rejects a request
-  payoutReference  String? // the bank transfer reference an admin enters when marking it paid
-  processedBy      String? // the admin's AccountProfile.id who completed/rejected it
-  processedAt      DateTime?
-  createdAt        DateTime         @default(now())
-  updatedAt        DateTime         @updatedAt
-}
-
-// The wallet ledger — every balance change, in or out, with a snapshot of
-// the resulting balance for audit. AccountProfile.walletBalance is the
-// current total; this is how you reconstruct how it got there.
-model WalletTransaction {
-  id                      String                @id @default(cuid())
-  accountProfileId        String
-  accountProfile          AccountProfile        @relation(fields: [accountProfileId], references: [id])
-  type                    WalletTransactionType
-  amount                  Float // always positive; `type` determines credit vs debit
-  balanceAfter            Float
-  description             String
-  relatedDepositId        String?
-  relatedWithdrawalId     String?
-  relatedOrderId          String?
-  relatedDeliveryJobId    String?
-  relatedCleaningBookingId String?
-  createdAt               DateTime              @default(now())
-}
-
-// ----------------------------------------------------------------------------
 // Password reset
 // ----------------------------------------------------------------------------
 
 model PasswordResetToken {
   id        String    @id @default(cuid())
   userId    String
-  tokenHash String    @unique // sha256 of the raw token — the raw token is only ever in the emailed link, never stored
+  tokenHash String    @unique
   expiresAt DateTime
   usedAt    DateTime?
   createdAt DateTime  @default(now())
 }
 
 // ----------------------------------------------------------------------------
-// Admin-manageable reserved category keywords
+// Reserved category keywords (legacy, harmless to keep)
 // ----------------------------------------------------------------------------
 
-// Admin-editable version of what used to be a hardcoded constant in
-// lib/catalogRules.ts. An empty table means "use the hardcoded defaults" —
-// same fallback pattern as CommissionRate — so there's nothing to seed
-// before the first admin manages this list.
 model ReservedCategoryKeyword {
   id        String   @id @default(cuid())
-  keyword   String   @unique // stored lowercase; matched as a substring against a listing's category
+  keyword   String   @unique
   addedBy   String?
   createdAt DateTime @default(now())
 }
@@ -863,18 +709,12 @@ model ReservedCategoryKeyword {
 // Admin audit log
 // ----------------------------------------------------------------------------
 
-// A record of sensitive admin actions: who did what, to what, when. Not
-// wired into every single admin write (see docs/ADMIN_API.md for exactly
-// which actions are covered) — prioritized the ones with real
-// security/financial consequences: admin role grants/revokes, user
-// suspension, commission rate changes, verification decisions, dispute
-// resolutions, and reserved-category edits.
 model AdminAuditLog {
   id         String   @id @default(cuid())
-  adminId    String // the acting admin's AccountProfile.id
-  action     String // short machine-readable label, e.g. "USER_SUSPENDED", "COMMISSION_RATE_UPDATED"
-  targetType String // e.g. "AccountProfile", "CommissionRate", "Verification", "Dispute"
+  adminId    String
+  action     String
+  targetType String
   targetId   String?
-  metadata   Json? // free-form extra detail (e.g. { reason, oldValue, newValue })
+  metadata   Json?
   createdAt  DateTime @default(now())
 }
