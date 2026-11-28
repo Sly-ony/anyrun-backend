@@ -11,6 +11,15 @@ interface Params {
   params: Promise<{ id: string }>;
 }
 
+const LABELS: Record<string, string> = {
+  BUSINESS: "business",
+  COMPANY_REGISTRATION: "company registration",
+  IDENTITY_DOCUMENT: "identity document",
+  RIGHT_TO_WORK: "right to work",
+  PUBLIC_LIABILITY_INSURANCE: "public liability insurance",
+  PROVIDER_COMPLIANCE: "VAT and insurance",
+};
+
 export async function POST(request: NextRequest, { params }: Params) {
   const { id } = await params;
   try {
@@ -38,35 +47,43 @@ export async function POST(request: NextRequest, { params }: Params) {
           reviewedAt: new Date(),
         },
       });
+
       if (verification.type === "PROVIDER_COMPLIANCE") {
         await tx.accountProfile.update({
           where: { id: verification.accountProfileId },
           data: { canProvideServices: decision === "APPROVED" },
         });
       }
+
+      // The public "VAT registered" badge follows the company approval,
+      // and only when the business actually supplied a VAT number.
+      if (verification.type === "COMPANY_REGISTRATION" || verification.type === "BUSINESS") {
+        const p = await tx.accountProfile.findUnique({
+          where: { id: verification.accountProfileId },
+          select: { vatNumber: true },
+        });
+        await tx.accountProfile.update({
+          where: { id: verification.accountProfileId },
+          data: { vatRegistered: decision === "APPROVED" && !!p?.vatNumber },
+        });
+      }
       return updated;
     });
 
-    let label = "job category";
-    if (verification.type === "BUSINESS") label = "business";
-    else if (verification.type === "PROVIDER_COMPLIANCE") label = "VAT and insurance";
-    else if (verification.jobCategoryId) {
+    let label = LABELS[verification.type] ?? "job category";
+    if (verification.type === "JOB_CATEGORY" && verification.jobCategoryId) {
       label =
-        (await prisma.jobCategory.findUnique({ where: { id: verification.jobCategoryId } }))
-          ?.name ?? label;
+        (await prisma.jobCategory.findUnique({ where: { id: verification.jobCategoryId } }))?.name ?? label;
     }
 
     try {
-      await notifyVerificationReviewed(
-        verification.accountProfileId,
-        decision === "APPROVED",
-        label
-      );
+      await notifyVerificationReviewed(verification.accountProfileId, decision === "APPROVED", label);
     } catch (e) {
       console.error("Failed to notify submitter of verification decision:", e);
     }
 
     await logAdminAction(auth.accountProfileId, "VERIFICATION_REVIEWED", "Verification", id, {
+      type: verification.type,
       decision,
       rejectionReason: rejectionReason ?? null,
     });

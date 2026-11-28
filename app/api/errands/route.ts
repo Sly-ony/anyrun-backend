@@ -7,11 +7,13 @@ import { anyRegionMatch } from "@/lib/region";
 import { asLocationArray } from "@/lib/json";
 import { parsePagination } from "@/lib/pagination";
 import { notifyNewErrandRequest } from "@/lib/notificationService";
+import { requireVerified } from "@/lib/verificationRequirements";
 import type { Prisma } from "@prisma/client";
 
 export async function POST(request: NextRequest) {
   try {
     const auth = await requireAuth(request);
+    await requireVerified(auth, "BASIC"); // posting a job needs an approved identity/company document
 
     const body = await request.json().catch(() => {
       throw new ApiError(400, "Request body must be valid JSON.");
@@ -61,8 +63,6 @@ export async function GET(request: NextRequest) {
     } else if (assignedToMe) {
       clauses.push({ runnerId: auth.accountProfileId });
     } else {
-      // Default: the open browse list. If the user has saved service regions,
-      // only jobs in those regions are shown.
       clauses.push({ status: "OPEN" });
 
       const profile = await prisma.accountProfile.findUnique({
@@ -75,22 +75,13 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    if (category) {
-      clauses.push({ category });
-    }
-    if (statusParam) {
-      clauses.push({ status: statusParam as Prisma.EnumErrandStatusFilter["equals"] });
-    }
+    if (category) clauses.push({ category });
+    if (statusParam) clauses.push({ status: statusParam as Prisma.EnumErrandStatusFilter["equals"] });
 
     const where: Prisma.ErrandRequestWhereInput = { AND: clauses };
 
     const [items, total] = await Promise.all([
-      prisma.errandRequest.findMany({
-        where,
-        orderBy: { createdAt: "desc" },
-        skip,
-        take,
-      }),
+      prisma.errandRequest.findMany({ where, orderBy: { createdAt: "desc" }, skip, take }),
       prisma.errandRequest.count({ where }),
     ]);
 

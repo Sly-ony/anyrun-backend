@@ -1,15 +1,29 @@
 /**
- * Mock email sender. No real email provider is wired in yet — this logs to
- * the server console instead of actually sending anything. Swap the
- * implementation here for a real provider (Resend, SendGrid, Postmark, AWS
- * SES) when ready; every call site only depends on this function's
- * signature, so that's the only file that needs to change.
- *
- * Because nothing is actually sent, password reset in its current state is
- * only usable by reading the token out of the server logs (or the API
- * response in non-production — see app/api/auth/password-reset/request).
- * Wire in a real provider before relying on this for actual users.
+ * Sends email through Resend (https://resend.com) using its REST API.
+ * Set RESEND_API_KEY and EMAIL_FROM (an address on a domain verified in Resend).
+ * Without them, nothing is sent: in development the message is logged, in
+ * production only the recipient and subject are logged (never the reset link).
+ * To use another provider, change only this function.
  */
 export async function sendEmail(params: { to: string; subject: string; text: string }): Promise<void> {
-  console.log(`[mock email] To: ${params.to} | Subject: ${params.subject}\n${params.text}`);
+  const key = process.env.RESEND_API_KEY;
+  const from = process.env.EMAIL_FROM;
+
+  if (!key || !from) {
+    if (process.env.NODE_ENV === "production") {
+      console.warn(`[email not configured] To: ${params.to} | Subject: ${params.subject}`);
+    } else {
+      console.log(`[mock email] To: ${params.to} | Subject: ${params.subject}\n${params.text}`);
+    }
+    return;
+  }
+
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ from, to: [params.to], subject: params.subject, text: params.text }),
+  });
+  if (!res.ok) {
+    throw new Error(`Email send failed (${res.status}): ${await res.text()}`);
+  }
 }

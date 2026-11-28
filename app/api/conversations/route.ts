@@ -4,6 +4,7 @@ import prisma from "@/lib/prisma";
 import { requireAuth } from "@/lib/guard";
 import { ApiError, handleApiError } from "@/lib/apiError";
 import { parsePagination } from "@/lib/pagination";
+import { requireVerified } from "@/lib/verificationRequirements";
 import {
   CONVERSATION_INCLUDE,
   shapeConversation,
@@ -23,10 +24,8 @@ const startSchema = z
   });
 
 // POST /api/conversations  { postId } or { accountId }, optional first { message }
-// postId: chat with the post's author. A NEED post's author is the customer;
-//   an OFFER post's author is the provider.
-// accountId: chat from someone's profile. The person who starts it is the
-//   customer and the profile owner is the provider.
+// The caller becomes the provider when responding to a NEED post: that needs the
+// PROVIDER verification tier. Otherwise the caller is the customer (BASIC tier).
 export async function POST(request: NextRequest) {
   try {
     const auth = await requireAuth(request);
@@ -68,6 +67,8 @@ export async function POST(request: NextRequest) {
       customerId = me;
       providerId = target.id;
     }
+
+    await requireVerified(auth, me === providerId ? "PROVIDER" : "BASIC");
 
     let conversation = await prisma.conversation.findFirst({
       where: { customerId, providerId, postId },
