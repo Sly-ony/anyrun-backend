@@ -5,10 +5,13 @@ import { ApiError, handleApiError } from "@/lib/apiError";
 import { createPostSchema } from "@/lib/validation/post";
 import { hasApprovedCategoryVerification } from "@/lib/verificationRules";
 import { requireVerified } from "@/lib/verificationRequirements";
+import { createJobPost } from "@/lib/jobPost";
 import { parsePagination } from "@/lib/pagination";
 import type { Prisma } from "@prisma/client";
 import { POST_INCLUDE, shapePost } from "@/lib/postShape";
 
+// NEED  = a job post: the job (errand) is created with it, with the price offered (budget).
+// OFFER = "I provide this service" (an advert; a job is created when a price is agreed in chat).
 export async function POST(request: NextRequest) {
   try {
     const auth = await requireAuth(request);
@@ -18,37 +21,46 @@ export async function POST(request: NextRequest) {
     });
     const data = createPostSchema.parse(body);
 
-    // NEED = posting a job (BASIC). OFFER = providing work (PROVIDER).
     await requireVerified(auth, data.type === "OFFER" ? "PROVIDER" : "BASIC");
 
-    const category = await prisma.jobCategory.findUnique({ where: { id: data.categoryId } });
-    if (!category || !category.isActive) {
-      throw new ApiError(400, "Invalid or inactive categoryId.");
+    if (data.type === "NEED") {
+      const { post, errand } = await createJobPost(auth, {
+        categoryId: data.categoryId,
+        title: data.title,
+        description: data.description,
+        tags: data.tags,
+        location: data.location,
+        budget: data.budget!,
+        photos: data.photos,
+        deadline: data.deadline,
+      });
+      return NextResponse.json({ post, errand }, { status: 201 });
     }
 
-    if (data.type === "OFFER") {
-      const profile = await prisma.accountProfile.findUnique({ where: { id: auth.accountProfileId } });
-      if (!profile?.jobCategoryIds.includes(data.categoryId)) {
+    const category = await prisma.jobCategory.findUnique({ where: { id: data.categoryId } });
+    if (!category || !category.isActive) throw new ApiError(400, "Invalid or inactive categoryId.");
+
+    const profile = await prisma.accountProfile.findUnique({ where: { id: auth.accountProfileId } });
+    if (!profile?.jobCategoryIds.includes(data.categoryId)) {
+      throw new ApiError(
+        403,
+        "You can only post an OFFER for a category you've selected via POST /api/account/job-categories."
+      );
+    }
+    if (category.requiresVerification) {
+      const verified = await hasApprovedCategoryVerification(auth.accountProfileId, category.id);
+      if (!verified) {
         throw new ApiError(
           403,
-          "You can only post an OFFER for a category you've selected via POST /api/account/job-categories."
+          `The "${category.name}" category requires verification before you can post an OFFER in it.`,
+          { code: "CATEGORY_VERIFICATION_REQUIRED", categoryId: category.id }
         );
-      }
-      if (category.requiresVerification) {
-        const verified = await hasApprovedCategoryVerification(auth.accountProfileId, category.id);
-        if (!verified) {
-          throw new ApiError(
-            403,
-            `The "${category.name}" category requires verification before you can post an OFFER in it.`,
-            { code: "CATEGORY_VERIFICATION_REQUIRED", categoryId: category.id }
-          );
-        }
       }
     }
 
     const post = await prisma.post.create({
       data: {
-        type: data.type,
+        type: "OFFER",
         authorId: auth.accountProfileId,
         categoryId: data.categoryId,
         title: data.title,
@@ -58,7 +70,6 @@ export async function POST(request: NextRequest) {
         status: "OPEN",
       },
     });
-
     return NextResponse.json({ post }, { status: 201 });
   } catch (err) {
     return handleApiError(err);

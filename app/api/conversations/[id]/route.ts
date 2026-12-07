@@ -22,11 +22,11 @@ export async function GET(request: NextRequest, { params }: Params) {
       throw new ApiError(404, "Conversation not found.");
     }
 
-    // The job agreed in this chat, if any: lets the UI show progress and a Pay button.
+    // The job this chat is about: an errand being negotiated, or the one agreed here.
     const errand = await prisma.errandRequest.findFirst({
-      where: { conversationId: id },
+      where: c.errandId ? { id: c.errandId } : { conversationId: id },
       orderBy: { createdAt: "desc" },
-      select: { id: true, status: true, agreedPrice: true },
+      select: { id: true, status: true, agreedPrice: true, budget: true },
     });
 
     let underDispute = false;

@@ -3,12 +3,14 @@ import prisma from "@/lib/prisma";
 import { requireAuth } from "@/lib/guard";
 import { ApiError, handleApiError } from "@/lib/apiError";
 import { stripe, appUrl } from "@/lib/payments/stripe";
+import { readReturnUrl, withParams } from "@/lib/returnUrl";
 
 // POST: start (or resume) Stripe's hosted onboarding where the user enters their bank details.
 // Returns { url }: redirect the browser there. Stripe sends them back to the return URL.
 export async function POST(request: NextRequest) {
   try {
     const auth = await requireAuth(request);
+    const returnUrl = await readReturnUrl(request);
     const [profile, user] = await Promise.all([
       prisma.accountProfile.findUnique({ where: { id: auth.accountProfileId } }),
       prisma.user.findUnique({ where: { id: auth.userId } }),
@@ -35,8 +37,8 @@ export async function POST(request: NextRequest) {
     const link = await stripe().accountLinks.create({
       account: accountId,
       type: "account_onboarding",
-      refresh_url: appUrl("/settings/payouts?stripe=refresh"),
-      return_url: appUrl("/settings/payouts?stripe=return"),
+      refresh_url: returnUrl ? withParams(returnUrl, { stripe: "refresh" }) : appUrl("/settings/payouts?stripe=refresh"),
+      return_url: returnUrl ? withParams(returnUrl, { stripe: "return" }) : appUrl("/settings/payouts?stripe=return"),
     });
     return NextResponse.json({ url: link.url });
   } catch (err) {

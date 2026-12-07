@@ -16,14 +16,16 @@ const startSchema = z
   .object({
     postId: z.string().min(1).optional(),
     accountId: z.string().min(1).optional(),
+    errandId: z.string().min(1).optional(),
     message: z.string().trim().min(1).max(4000).optional(),
   })
-  .refine((d) => !!d.postId !== !!d.accountId, {
-    message: "Send either postId or accountId.",
+  .refine((d) => [d.postId, d.accountId, d.errandId].filter(Boolean).length === 1, {
+    message: "Send exactly one of postId, accountId or errandId.",
     path: ["postId"],
   });
 
-// POST /api/conversations  { postId } or { accountId }, optional first { message }
+// POST /api/conversations  { postId } or { accountId } or { errandId }, optional first { message }
+// errandId: a provider negotiates the price of an OPEN errand with its customer.
 // The caller becomes the provider when responding to a NEED post: that needs the
 // PROVIDER verification tier. Otherwise the caller is the customer (BASIC tier).
 export async function POST(request: NextRequest) {
@@ -39,6 +41,7 @@ export async function POST(request: NextRequest) {
     let customerId: string;
     let providerId: string;
     let postId: string | null = null;
+    let errandId: string | null = null;
     let postClosed = false;
 
     if (d.postId) {
@@ -51,12 +54,30 @@ export async function POST(request: NextRequest) {
       postId = post.id;
       postClosed = post.status !== "OPEN";
       if (post.type === "NEED") {
+        // A job post's chat is about its job: the agreed price is set on that job.
+        const job = await prisma.errandRequest.findFirst({
+          where: { sourcePostId: post.id },
+          orderBy: { createdAt: "asc" },
+          select: { id: true, status: true },
+        });
+        if (job) {
+          errandId = job.id;
+          postClosed = postClosed || job.status !== "OPEN";
+        }
         customerId = post.authorId;
         providerId = me;
       } else {
         customerId = me;
         providerId = post.authorId;
       }
+    } else if (d.errandId) {
+      const errand = await prisma.errandRequest.findUnique({ where: { id: d.errandId } });
+      if (!errand) throw new ApiError(404, "Job not found.");
+      if (errand.customerId === me) throw new ApiError(400, "You cannot message yourself.");
+      errandId = errand.id;
+      postClosed = errand.status !== "OPEN";
+      customerId = errand.customerId;
+      providerId = me;
     } else {
       const target = await prisma.accountProfile.findFirst({
         where: { id: d.accountId!, isActive: true, deletedAt: null },
@@ -71,7 +92,7 @@ export async function POST(request: NextRequest) {
     await requireVerified(auth, me === providerId ? "PROVIDER" : "BASIC");
 
     let conversation = await prisma.conversation.findFirst({
-      where: { customerId, providerId, postId },
+      where: { customerId, providerId, postId, errandId },
     });
     const created = !conversation;
 
@@ -83,6 +104,7 @@ export async function POST(request: NextRequest) {
           customerId,
           providerId,
           postId,
+          errandId,
           ...(me === customerId ? { customerLastReadAt: now } : { providerLastReadAt: now }),
         },
       });

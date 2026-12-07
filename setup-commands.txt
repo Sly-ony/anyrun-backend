@@ -1,0 +1,51 @@
+ANYRUN: SETUP COMMANDS
+Run everything from the project root (the folder with package.json).
+
+=== 0. Before anything: clean eslint.config.mjs and back up your database ===
+
+=== 1. Copy the zip's files into your project, then delete the old files ===
+
+--- Windows PowerShell ---
+Remove-Item -Recurse -Force "app/api/wallet"
+Remove-Item -Recurse -Force "app/api/account/payout-methods"
+Remove-Item -Recurse -Force "app/api/account/provider-verification"
+Remove-Item -Recurse -Force "app/api/account/business-details"
+Remove-Item -Recurse -Force "app/api/account/business-verification"
+Remove-Item -Recurse -Force "app/api/admin/deposits"
+Remove-Item -Recurse -Force "app/api/admin/withdrawals"
+Remove-Item -Recurse -Force "app/api/webhooks/paystack"
+Remove-Item -Recurse -Force "app/api/webhooks/flutterwave"
+Remove-Item -Force "lib/payments/paystack.ts"
+Remove-Item -Force "lib/payments/flutterwave.ts"
+Remove-Item -Force "lib/payments/types.ts"
+Remove-Item -Force "lib/payments/index.ts"
+Remove-Item -Force "lib/depositService.ts"
+Remove-Item -Force "lib/withdrawalService.ts"
+Remove-Item -Force "lib/wallet.ts"
+Remove-Item -Force "lib/paymentProvider.ts"
+Remove-Item -Force "lib/validation/wallet.ts"
+Remove-Item -Force "lib/validation/payoutMethod.ts"
+
+--- Mac / Linux / Git Bash ---
+rm -rf app/api/wallet app/api/account/payout-methods app/api/account/provider-verification \
+       app/api/account/business-details app/api/account/business-verification \
+       app/api/admin/deposits app/api/admin/withdrawals \
+       app/api/webhooks/paystack app/api/webhooks/flutterwave
+rm -f lib/payments/paystack.ts lib/payments/flutterwave.ts lib/payments/types.ts lib/payments/index.ts \
+      lib/depositService.ts lib/withdrawalService.ts lib/wallet.ts lib/paymentProvider.ts \
+      lib/validation/wallet.ts lib/validation/payoutMethod.ts
+
+(Do NOT delete lib/payments/stripe.ts: it is the new file.)
+
+=== 2. Install Stripe ===
+npm install stripe
+
+=== 3. Replace prisma/schema.prisma with the schema.prisma from the zip, then migrate ===
+npx prisma migrate dev --name stripe_and_verification
+npx prisma generate
+(If Prisma offers to "reset" the database, answer NO and tell me what it printed.)
+
+=== 4. Update existing accounts' roles (see below) ===
+
+=== 5. Check the code compiles ===
+npx tsc --noEmit

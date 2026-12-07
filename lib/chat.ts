@@ -47,6 +47,7 @@ export async function shapeConversation(c: ConversationFull, me: string) {
     myRole: iAmCustomer ? ("CUSTOMER" as const) : ("PROVIDER" as const),
     otherParty: shapeParty(iAmCustomer ? c.provider : c.customer),
     post: c.post,
+    errandId: c.errandId, // set when the chat negotiates an open errand
     lastMessage: c.messages[0] ?? null,
     unreadCount,
     lastMessageAt: c.lastMessageAt,
@@ -72,8 +73,7 @@ export function readField(c: { customerId: string }, me: string) {
 
 /**
  * Best-effort notification. With `dedupe`, plain text messages only notify when
- * the recipient has no unread chat notification already, so a fast back-and-forth
- * doesn't flood the inbox.
+ * the recipient has no unread chat notification already.
  */
 export async function notifyNewMessage(
   recipientId: string,

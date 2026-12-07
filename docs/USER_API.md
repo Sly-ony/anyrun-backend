@@ -7,6 +7,7 @@ Everything a normal account can call, written from the current code. Admin endpo
 - Anyone can register as an **individual** or a **business**. **Every account can both hire and provide work**; there is no permanent role split.
 - **No documents are asked for at registration.** After sign-in the dashboard shows a "Verify your account" modal with a progress loader, and the user submits documents on a verification page. An admin approves each document separately.
 - What a user may do depends on which items are approved (the "gate", section 3).
+- **A job post and its job are one thing.** Posting a job (a NEED post) creates both together; the post is what people browse and chat on, and the job underneath carries status, payment, disputes and reviews (section 4).
 - Customers pay through **Stripe**. The platform holds the money until the job is done, then pays the provider's bank account (section 9).
 
 ## Conventions
@@ -161,14 +162,20 @@ A pending item is corrected in place; a rejected or expired one opens a new revi
 
 ## 4. Posts and the feed (discovery)
 
-A **NEED** post = "I need this done"; an **OFFER** post = "I provide this". Posts are for discovery; the deal happens in chat.
+A **NEED** post is a **job post**: "I need this done, for this price". Creating it also creates the job (errand) behind it, and the post carries a `job` summary (`id`, `status`, `budget`, `agreedPrice`, `runnerId`). Use that job id for status, funding, disputes and reviews (section 6). An **OFFER** post is an advert ("I provide this"); a job is created when a price is agreed in chat.
 
-- `POST /api/posts` `{ type: "NEED"|"OFFER", categoryId, title, description, tags?, location }` → `201 { post }`. NEED needs the basic tier; OFFER needs basic + provider, the category must be in your `jobCategoryIds`, and a gated category must be approved. `400` inactive category.
+A provider can **agree straight up** to the posted price (`POST /api/posts/{id}/accept`) or **negotiate in chat** (`POST /api/conversations { postId }`, then propose a price). Either way the same job gets its `agreedPrice`, and the post closes.
+
+- `POST /api/posts` `{ type: "NEED"|"OFFER", categoryId, title, description, tags?, location, budget?, photos?, deadline? }`.
+  - **NEED** (basic tier): `budget` is **required** (> 0, the price you offer). → `201 { post, errand }` (the job is created with it).
+  - **OFFER** (basic + provider tier): the category must be in your `jobCategoryIds`, and a gated category must be approved. → `201 { post }`.
+  - `400` inactive category.
+- `POST /api/posts/{id}/accept` (provider tier): agree to the posted price of a NEED post → `{ post, errand }` (`agreedPrice` = `budget`, job `ACCEPTED`, post `CLOSED`, ready to be funded). `409 PRICE_NEGOTIATION_REQUIRED` for an older post with no price (negotiate in chat). Same checks as `POST /api/errands/{id}/accept`.
 - `GET /api/posts?mine=true&type&categoryId&authorId&status` (status defaults to OPEN unless `mine`) → `{ items: [Post], … }`.
-- `GET /api/posts/{id}` → `{ post }`. `PATCH` (author) any of `{ title, description, tags, location, status: "OPEN"|"CLOSED" }`. `DELETE` (author) soft-closes.
+- `GET /api/posts/{id}` → `{ post }`. `PATCH` (author) any of `{ title, description, tags, location, budget, status: "OPEN"|"CLOSED" }`: for a job post the changes (including `budget`) are applied to its job, and only while the job is still `OPEN` (`409` otherwise); `status: "CLOSED"` cancels an open job. `DELETE` (author) closes the post, and cancels the job if it is still `OPEN`; `409` if the job is in progress (use the job's status).
 - `GET /api/posts/{id}/applicants` (author only) → `{ items: [chat summary + latestProposal + errand], … }`: everyone who started a chat on the post.
 
-`Post` (list/detail): `{ id, type, authorId, categoryId, title, description, tags, location, status, createdAt, updatedAt, applicantCount, category: { id, name }, author: { id, name, avatarUrl, accountKind, businessName, businessLocation } }`.
+`Post` (list/detail): `{ id, type, authorId, categoryId, title, description, tags, location, status, createdAt, updatedAt, applicantCount, job: { id, status, budget, agreedPrice, runnerId } | null (NEED posts), category: { id, name }, author: { id, name, avatarUrl, accountKind, businessName, businessLocation } }`.
 
 ### `GET /api/feed`
 - Default (personalised): mostly posts in your selected categories (~70%), then related (~25%), then others (~5%); `type=NEED|OFFER` optional. → `{ items (each with feedBucket: "selected"|"related"|"other"), composition, page, pageSize, mode: "PERSONALIZED", selectedCategories }`.
@@ -181,10 +188,10 @@ Your own posts are never shown.
 
 Conversations have a fixed **customer** (pays) and **provider** (does the work). Phone numbers, emails and links in messages are replaced (`[phone hidden]`…), the original is kept for admins only, and a `warning` is returned so the app can tell the user to keep deals and payment on Anyrun.
 
-- `POST /api/conversations` `{ postId }` or `{ accountId }`, optional `message` → `201` (new) / `200` (existing) `{ conversation, created }`. Responding to a NEED post makes you the provider (**provider tier**); otherwise you are the customer (**basic tier**). `409` closed post.
+- `POST /api/conversations` `{ postId }` or `{ accountId }` or `{ errandId }` (exactly one; `errandId` = a provider negotiating an OPEN job, provider tier), optional `message`. A chat on a NEED (job) post is linked to that post's job automatically, so you never need to send `errandId` for it → `201` (new) / `200` (existing) `{ conversation, created }`. Responding to a NEED post makes you the provider (**provider tier**); otherwise you are the customer (**basic tier**). `409` closed post.
 - `GET /api/conversations` → `{ items: [conversation], … }` newest activity first.
-- `GET /api/conversations/{id}` → `{ conversation, errand: { id, status, agreedPrice, underDispute, escrowStatus } | null }`.
-- `conversation`: `{ id, myRole: "CUSTOMER"|"PROVIDER", otherParty: { id, name, avatarUrl, accountKind, businessName }, post: { id, title, type, status } | null, lastMessage, unreadCount, lastMessageAt, createdAt }`.
+- `GET /api/conversations/{id}` → `{ conversation, errand: { id, status, agreedPrice, budget, underDispute, escrowStatus } | null }` (the job being negotiated, or the one agreed in this chat).
+- `conversation`: `{ id, myRole: "CUSTOMER"|"PROVIDER", otherParty: { id, name, avatarUrl, accountKind, businessName }, post: { id, title, type, status } | null, errandId (set for job negotiations), lastMessage, unreadCount, lastMessageAt, createdAt }`.
 
 ### Messages
 - `GET /api/conversations/{id}/messages` → `{ items, hasMore }`, oldest first. Params: `limit` (≤100), `before=<messageId>` (older page), `since=<ISO>` (polling: everything created or changed since). Opening marks it read.
@@ -193,7 +200,7 @@ Conversations have a fixed **customer** (pays) and **provider** (does the work).
 
 ### Price proposals
 - `POST /api/conversations/{id}/proposals` `{ amount (>0), note? }` → `201 { message, warning }`. Either side can propose; a new one cancels the pending one. `409` post closed / job already in progress. **New or unverified providers (account <7 days old or nothing approved) can only agree jobs up to £100** (`NEW_ACCOUNT_JOB_LIMIT`).
-- `POST /api/conversations/{id}/proposals/{messageId}/accept` (the other side) → `201 { errand, message }`. Creates the errand (status `ACCEPTED`, `agreedPrice` set). For a NEED post the post closes and other responders are told. Provider tier if you are the provider, basic if you are the customer.
+- `POST /api/conversations/{id}/proposals/{messageId}/accept` (the other side) → `201 { errand, message }`. For a chat on a job post (or any chat linked to a job) the agreed price is set as `agreedPrice` on **that same job** (status `ACCEPTED`), the post closes, and other providers who were negotiating are told it was taken. For an OFFER post or a profile chat, a new job is created with the agreed price. Provider tier if you are the provider, basic if you are the customer.
 - `POST /api/conversations/{id}/proposals/{messageId}/decline` → `{ message }` (recipient declines → `DECLINED`; sender withdraws → `CANCELLED`).
 
 ---
@@ -202,11 +209,12 @@ Conversations have a fixed **customer** (pays) and **provider** (does the work).
 
 `ErrandRequest`: `{ id, customerId, runnerId, description, category, location, budget, agreedPrice, photos[], deadline, status, deliveredAt, sourcePostId, conversationId, createdAt, updatedAt }`.
 
-- `POST /api/errands` (basic tier) `{ description, category, location, budget?, photos?, deadline? }` → `201 { errand }` (status `OPEN`; nearby providers by `state` are notified).
+- **Deprecated:** `POST /api/errands` `{ description, category (a job category *name*), location, budget, photos?, deadline? }` still works but now creates the job post and its job together → `201 { errand, post }`. Prefer `POST /api/posts` (type NEED). `budget` is required.
 - `GET /api/errands?mine=true | assignedToMe=true | (browse OPEN, limited to your serviceRegions)&category&status` → `{ items, … }`.
 - `GET /api/errands/{id}` → `{ errand, dispute: { id, status } | null, escrowStatus }` (dispute/escrow only shown to the two parties).
-- `PATCH /api/errands/{id}` (customer, only while OPEN) partial of the create body. `DELETE /api/errands/{id}` (customer, only while OPEN) cancels.
-- `POST /api/errands/{id}/accept` (provider tier) → `{ errand }`. `409` not open / taken · `400` own job · `403` gated category.
+- `PATCH /api/errands/{id}` (customer, only while OPEN) partial of the create body. For a job that has a post, edit it through `PATCH /api/posts/{postId}` instead (`409` with `postId` otherwise). `DELETE /api/errands/{id}` (customer, only while OPEN) cancels the job and closes its post.
+- `POST /api/errands/{id}/accept` (provider tier): **agree straight up** to the posted price. `agreedPrice` is set to the job's `budget`, status becomes `ACCEPTED`, and the customer can then fund it. → `{ errand }`. `409` not open / taken · `409 PRICE_NEGOTIATION_REQUIRED` (older job with no budget: negotiate in chat) · `400` own job · `403` gated category · `409` over the new-account limit (£100).
+- **To negotiate instead:** `POST /api/conversations` `{ errandId }`, then propose a price (section 5). When the customer accepts a proposal, that price is set as `agreedPrice` on **the same errand** (no duplicate job).
 - `POST /api/errands/{id}/status` `{ status: "IN_PROGRESS"|"DELIVERED"|"COMPLETED"|"CANCELLED" }` → `{ errand, escrow }`.
 
 | From | To | Who |
@@ -241,8 +249,8 @@ Linked to **either** an errand you posted or a paid order. `DeliveryJob`: `{ id,
 ## 8. Orders, disputes, notifications, content
 
 - `GET /api/orders?role=payer|payee` → `{ items: [order], … }`; `GET /api/orders/{id}` → `{ order, payment }` (payer or payee). `order`: `{ id, sourceType, sourceErrandId, amount, commissionRate, commissionAmount, payerId, payeeId, paymentStatus, escrowStatus: "NONE"|"HELD"|"RELEASED"|"REFUNDED", refundedAmount, createdAt, … }`.
-- `POST /api/disputes` `{ relatedType: "ERRAND"|"DELIVERY_JOB"|"OTHER"|…, relatedId?, againstId?, subject, description }` → `201 { dispute }`. For errands prefer `POST /api/errands/{id}/dispute`.
-- `GET /api/disputes?status` (your own) · `GET /api/disputes/{id}` (raiser, the other party, or an admin) → `{ dispute }`. Statuses: `OPEN`, `IN_REVIEW`, `RESOLVED`, `DISMISSED`. You are notified of each change.
+- `POST /api/disputes` `{ relatedType: "ERRAND"|"DELIVERY_JOB"|"OTHER", relatedId, subject (3–150), description (10–4000), evidenceUrls? (≤10 URLs), againstId? }` → `201 { dispute }`. **Either side of the job (the one who hired and the one who does the work) can report.** For `ERRAND` and `DELIVERY_JOB` the server checks you are a party (`403` otherwise) and works out the other party itself (`againstId` is ignored); `relatedId` is required. `409` if you already have an open dispute on it. `OTHER` needs no `relatedId`. Other values are not accepted. The other party is notified. `POST /api/errands/{id}/dispute` does the same for a job.
+- `GET /api/disputes?status` (disputes you raised or that are against you) · `GET /api/disputes/{id}` (raiser, the other party, or an admin) → `{ dispute }`. Statuses: `OPEN`, `IN_REVIEW`, `RESOLVED`, `DISMISSED`. You are notified of each change.
 - `GET /api/notifications?unreadOnly=true` → `{ items, page, pageSize, total, unreadCount }`. Types include `NEW_ERRAND_REQUEST, NEW_MESSAGE, ORDER_PAID, DELIVERY_UPDATE, VERIFICATION_UPDATE, DISPUTE_UPDATE, ACCOUNT_SUSPENDED, GENERAL`. `POST /api/notifications/{id}/read` → `{ notification }`. `POST /api/notifications/read-all` → `{ updatedCount }`.
 - *(public)* `GET /api/blog` (published), `GET /api/blog/{id}`, `GET /api/blog/slug/{slug}` → `{ post }`; `GET /api/adverts` → `{ adverts }` (active and in their date window).
 - `GET /api` and `GET /api/health` (database check, `503` when down).
@@ -255,6 +263,7 @@ Money flow for a job:
 
 1. **Agree a price** in chat → errand `ACCEPTED`.
 2. **Customer pays:** `POST /api/errands/{id}/fund` (basic tier, customer only, job must be `ACCEPTED`, no open dispute) → `201 { checkoutUrl, sessionId }`. Redirect the browser to `checkoutUrl` (Stripe Checkout). Stripe returns the user to `{APP_URL}/jobs/{id}?payment=success` or `?payment=cancelled`.
+   **Mobile apps:** send `{ "returnUrl": "https://…" }` in the body to be sent back to your own https universal/app link instead (`?payment=success|cancelled&errandId=…` is appended). It must match `ALLOWED_RETURN_URLS` on the server (`400` otherwise). Whatever the return link, the payment is confirmed by Stripe's webhook, so also poll `GET /api/errands/{id}` until `escrowStatus` is `HELD`. The same optional `returnUrl` works on `POST /api/delivery-jobs/{id}/pay` and `POST /api/account/payout-account` (which appends `stripe=return|refresh`).
 3. **Funded:** Stripe's webhook records the payment and `escrowStatus` becomes `HELD`. The page should poll `GET /api/errands/{id}` until `escrowStatus` is `HELD`. The provider can only start work once it is.
    Errors: `409 The provider has not set up their payout account yet.` (`code: "PROVIDER_PAYOUT_ACCOUNT_REQUIRED"`) · `409` already paid.
 4. **Completed** (customer confirms, or auto after 7 days): the provider is paid (price minus commission) straight to their bank through Stripe.

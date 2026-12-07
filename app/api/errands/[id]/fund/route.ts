@@ -5,6 +5,7 @@ import { ApiError, handleApiError } from "@/lib/apiError";
 import { createFundingSession } from "@/lib/escrow";
 import { assertNoOpenErrandDispute } from "@/lib/disputeRules";
 import { requireVerified } from "@/lib/verificationRequirements";
+import { readReturnUrl } from "@/lib/returnUrl";
 
 interface Params {
   params: Promise<{ id: string }>;
@@ -17,6 +18,7 @@ export async function POST(request: NextRequest, { params }: Params) {
   try {
     const auth = await requireAuth(request);
     await requireVerified(auth, "BASIC");
+    const returnUrl = await readReturnUrl(request); // optional { returnUrl } from a mobile app
 
     const errand = await prisma.errandRequest.findUnique({ where: { id } });
     if (!errand) throw new ApiError(404, "Job not found.");
@@ -32,7 +34,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     const user = await prisma.user.findUnique({ where: { id: auth.userId } });
     if (!user) throw new ApiError(404, "User not found.");
 
-    const { checkoutUrl, sessionId } = await createFundingSession(errand, user.email);
+    const { checkoutUrl, sessionId } = await createFundingSession(errand, user.email, returnUrl);
     return NextResponse.json({ checkoutUrl, sessionId }, { status: 201 });
   } catch (err) {
     return handleApiError(err);

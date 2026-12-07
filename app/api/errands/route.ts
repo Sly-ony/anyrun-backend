@@ -6,40 +6,41 @@ import { createErrandSchema } from "@/lib/validation/errand";
 import { anyRegionMatch } from "@/lib/region";
 import { asLocationArray } from "@/lib/json";
 import { parsePagination } from "@/lib/pagination";
-import { notifyNewErrandRequest } from "@/lib/notificationService";
 import { requireVerified } from "@/lib/verificationRequirements";
+import { findJobCategoryByName } from "@/lib/verificationRules";
+import { createJobPost } from "@/lib/jobPost";
 import type { Prisma } from "@prisma/client";
 
+// DEPRECATED: use POST /api/posts with type NEED. This is kept as a thin wrapper so existing
+// clients keep working: it creates the job post and its job together and returns both.
+// `category` must be the name of an active job category.
 export async function POST(request: NextRequest) {
   try {
     const auth = await requireAuth(request);
-    await requireVerified(auth, "BASIC"); // posting a job needs an approved identity/company document
+    await requireVerified(auth, "BASIC");
 
     const body = await request.json().catch(() => {
       throw new ApiError(400, "Request body must be valid JSON.");
     });
     const data = createErrandSchema.parse(body);
 
-    const errand = await prisma.errandRequest.create({
-      data: {
-        customerId: auth.accountProfileId,
-        description: data.description,
-        category: data.category,
-        location: data.location,
-        budget: data.budget,
-        photos: data.photos ?? [],
-        deadline: data.deadline,
-        status: "OPEN",
-      },
-    });
-
-    try {
-      await notifyNewErrandRequest(errand);
-    } catch (e) {
-      console.error("Failed to notify providers of new job:", e);
+    const category = await findJobCategoryByName(data.category);
+    if (!category) {
+      throw new ApiError(400, `"${data.category}" is not a job category. Pick one from GET /api/job-categories.`);
     }
 
-    return NextResponse.json({ errand }, { status: 201 });
+    const title = data.description.length > 80 ? `${data.description.slice(0, 77)}…` : data.description;
+    const { post, errand } = await createJobPost(auth, {
+      categoryId: category.id,
+      title,
+      description: data.description,
+      location: data.location,
+      budget: data.budget,
+      photos: data.photos,
+      deadline: data.deadline,
+    });
+
+    return NextResponse.json({ errand, post }, { status: 201 });
   } catch (err) {
     return handleApiError(err);
   }
@@ -64,15 +65,12 @@ export async function GET(request: NextRequest) {
       clauses.push({ runnerId: auth.accountProfileId });
     } else {
       clauses.push({ status: "OPEN" });
-
       const profile = await prisma.accountProfile.findUnique({
         where: { id: auth.accountProfileId },
         select: { serviceRegions: true },
       });
       const regions = asLocationArray(profile?.serviceRegions);
-      if (regions.length > 0) {
-        clauses.push(anyRegionMatch("location", regions));
-      }
+      if (regions.length > 0) clauses.push(anyRegionMatch("location", regions));
     }
 
     if (category) clauses.push({ category });

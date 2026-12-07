@@ -11,7 +11,7 @@ interface Params {
 export async function GET(request: NextRequest, { params }: Params) {
   const { id } = await params;
   try {
-    const auth = await requireAuth(request); // any authenticated account may view a single errand's detail
+    const auth = await requireAuth(request);
     const errand = await prisma.errandRequest.findUnique({ where: { id } });
     if (!errand) throw new ApiError(404, "Errand request not found.");
 
@@ -27,10 +27,7 @@ export async function GET(request: NextRequest, { params }: Params) {
           where: { relatedType: "ERRAND", relatedId: id, status: { in: ["OPEN", "IN_REVIEW"] } },
           select: { id: true, status: true },
         }),
-        prisma.orderTx.findUnique({
-          where: { sourceErrandId: id },
-          select: { escrowStatus: true },
-        }),
+        prisma.orderTx.findUnique({ where: { sourceErrandId: id }, select: { escrowStatus: true } }),
       ]);
       dispute = d;
       escrowStatus = order?.escrowStatus ?? "NONE";
@@ -49,12 +46,19 @@ export async function PATCH(request: NextRequest, { params }: Params) {
 
     const errand = await prisma.errandRequest.findUnique({ where: { id } });
     if (!errand) throw new ApiError(404, "Errand request not found.");
-
     if (errand.customerId !== auth.accountProfileId) {
       throw new ApiError(403, "Only the customer who posted this job can edit it.");
     }
     if (errand.status !== "OPEN") {
       throw new ApiError(409, "A job can only be edited while it is still OPEN.");
+    }
+    if (errand.sourcePostId) {
+      const post = await prisma.post.findUnique({ where: { id: errand.sourcePostId }, select: { type: true } });
+      if (post?.type === "NEED") {
+        throw new ApiError(409, "Edit this job through its post: PATCH /api/posts/{postId}.", {
+          postId: errand.sourcePostId,
+        });
+      }
     }
 
     const body = await request.json().catch(() => {
@@ -62,19 +66,14 @@ export async function PATCH(request: NextRequest, { params }: Params) {
     });
     const data = updateErrandSchema.parse(body);
 
-    const updated = await prisma.errandRequest.update({
-      where: { id },
-      data,
-    });
-
+    const updated = await prisma.errandRequest.update({ where: { id }, data });
     return NextResponse.json({ errand: updated });
   } catch (err) {
     return handleApiError(err);
   }
 }
 
-// Soft-cancel rather than a hard delete, so completed/in-flight history and
-// any linked Order/DeliveryJob remain intact and auditable.
+// Soft-cancel while OPEN; the job's post is closed with it.
 export async function DELETE(request: NextRequest, { params }: Params) {
   const { id } = await params;
   try {
@@ -82,7 +81,6 @@ export async function DELETE(request: NextRequest, { params }: Params) {
 
     const errand = await prisma.errandRequest.findUnique({ where: { id } });
     if (!errand) throw new ApiError(404, "Errand request not found.");
-
     if (errand.customerId !== auth.accountProfileId) {
       throw new ApiError(403, "Only the customer who posted this job can cancel it.");
     }
@@ -93,9 +91,12 @@ export async function DELETE(request: NextRequest, { params }: Params) {
       );
     }
 
-    const updated = await prisma.errandRequest.update({
-      where: { id },
-      data: { status: "CANCELLED" },
+    const updated = await prisma.$transaction(async (tx) => {
+      const updated = await tx.errandRequest.update({ where: { id }, data: { status: "CANCELLED" } });
+      if (errand.sourcePostId) {
+        await tx.post.updateMany({ where: { id: errand.sourcePostId, type: "NEED" }, data: { status: "CLOSED" } });
+      }
+      return updated;
     });
 
     return NextResponse.json({ errand: updated });

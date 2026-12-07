@@ -5,7 +5,7 @@ import { requireAuth } from "@/lib/guard";
 import { ApiError, handleApiError } from "@/lib/apiError";
 import { loadConversation, notifyNewMessage } from "@/lib/chat";
 import { asAddress } from "@/lib/json";
-import { hasApprovedCategoryVerification } from "@/lib/verificationRules";
+import { hasApprovedCategoryVerification, findJobCategoryByName } from "@/lib/verificationRules";
 import { requireVerified } from "@/lib/verificationRequirements";
 
 interface Params {
@@ -43,6 +43,93 @@ export async function POST(request: NextRequest, { params }: Params) {
       select: { id: true },
     });
     if (active) throw new ApiError(409, "A job from this chat is already in progress.");
+
+    // Negotiating an OPEN errand: the agreed price goes onto that errand (no duplicate job is created).
+    if (conv.errandId) {
+      const target = await prisma.errandRequest.findUnique({ where: { id: conv.errandId } });
+      if (!target) throw new ApiError(404, "Job not found.");
+      if (target.status !== "OPEN" || target.runnerId) throw new ApiError(409, "This job is no longer open.");
+
+      const jobCategory = await findJobCategoryByName(target.category);
+      if (jobCategory?.requiresVerification) {
+        const verified = await hasApprovedCategoryVerification(conv.providerId, jobCategory.id);
+        if (!verified) {
+          throw new ApiError(
+            403,
+            `The "${jobCategory.name}" category requires verification before this job can be agreed.`,
+            { code: "CATEGORY_VERIFICATION_REQUIRED", categoryId: jobCategory.id }
+          );
+        }
+      }
+
+      const agreed = proposal.amount;
+      const result = await prisma.$transaction(async (tx) => {
+        const claimed = await tx.message.updateMany({
+          where: { id: messageId, proposalStatus: "PENDING" },
+          data: { proposalStatus: "ACCEPTED" },
+        });
+        if (claimed.count === 0) throw new ApiError(409, "This proposal is no longer pending.");
+
+        const changed = await tx.errandRequest.updateMany({
+          where: { id: target.id, status: "OPEN", runnerId: null },
+          data: { status: "ACCEPTED", runnerId: conv.providerId, agreedPrice: agreed, conversationId: id },
+        });
+        if (changed.count === 0) throw new ApiError(409, "This job was just accepted by someone else.");
+        if (target.sourcePostId) {
+          await tx.post.updateMany({ where: { id: target.sourcePostId, type: "NEED" }, data: { status: "CLOSED" } });
+        }
+
+        await tx.errandEvent.create({
+          data: {
+            errandId: target.id,
+            actorId: me,
+            fromStatus: "OPEN",
+            toStatus: "ACCEPTED",
+            note: "Price agreed in chat",
+          },
+        });
+        await tx.message.update({ where: { id: messageId }, data: { errandId: target.id } });
+        const system = await tx.message.create({
+          data: {
+            conversationId: id,
+            senderId: conv.customerId,
+            type: "SYSTEM",
+            body: `Price of £${agreed.toFixed(2)} agreed. The job is now accepted.`,
+            errandId: target.id,
+          },
+        });
+        await tx.conversation.update({ where: { id }, data: { lastMessageAt: new Date() } });
+
+        // Anyone else negotiating this job is told it has been taken.
+        const others = await tx.conversation.findMany({
+          where: { errandId: target.id, id: { not: id } },
+          select: { id: true, providerId: true },
+        });
+        if (others.length > 0) {
+          const otherIds = others.map((o) => o.id);
+          await tx.message.updateMany({
+            where: { conversationId: { in: otherIds }, type: "PRICE_PROPOSAL", proposalStatus: "PENDING" },
+            data: { proposalStatus: "CANCELLED" },
+          });
+          await tx.message.createMany({
+            data: otherIds.map((cid) => ({
+              conversationId: cid,
+              senderId: conv.customerId,
+              type: "SYSTEM" as const,
+              body: "The customer has chosen another provider for this job.",
+            })),
+          });
+        }
+        const errand = await tx.errandRequest.findUnique({ where: { id: target.id } });
+        return { errand, system, others };
+      });
+
+      await notifyNewMessage(proposal.senderId, id, "Price accepted", `Your price of £${agreed.toFixed(2)} was accepted.`);
+      for (const o of result.others) {
+        await notifyNewMessage(o.providerId, o.id, "Job taken", "The customer has chosen another provider for this job.");
+      }
+      return NextResponse.json({ errand: result.errand, message: result.system }, { status: 201 });
+    }
 
     let categoryName = "General";
     if (conv.post) {

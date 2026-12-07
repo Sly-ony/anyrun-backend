@@ -2,6 +2,7 @@ import type Stripe from "stripe";
 import prisma from "./prisma";
 import { ApiError } from "./apiError";
 import { calculateCommission } from "./commission";
+import { withParams } from "./returnUrl";
 import {
   stripe,
   toPence,
@@ -26,7 +27,7 @@ interface FundableErrand {
  * platform's Stripe balance. Nothing is recorded as HELD until Stripe's webhook
  * confirms the payment (see confirmFunding).
  */
-export async function createFundingSession(errand: FundableErrand, customerEmail: string) {
+export async function createFundingSession(errand: FundableErrand, customerEmail: string, returnUrl?: string | null) {
   if (!errand.runnerId) throw new ApiError(409, "This job has no provider yet.");
   if (errand.agreedPrice == null || errand.agreedPrice <= 0) {
     throw new ApiError(409, "This job has no agreed price to pay.");
@@ -51,8 +52,12 @@ export async function createFundingSession(errand: FundableErrand, customerEmail
     customerEmail,
     transferGroup: `errand_${errand.id}`,
     metadata: { kind: "errand_funding", errandId: errand.id, customerId: errand.customerId },
-    successUrl: appUrl(`/jobs/${errand.id}?payment=success`),
-    cancelUrl: appUrl(`/jobs/${errand.id}?payment=cancelled`),
+    successUrl: returnUrl
+      ? withParams(returnUrl, { payment: "success", errandId: errand.id })
+      : appUrl(`/jobs/${errand.id}?payment=success`),
+    cancelUrl: returnUrl
+      ? withParams(returnUrl, { payment: "cancelled", errandId: errand.id })
+      : appUrl(`/jobs/${errand.id}?payment=cancelled`),
   });
   return { checkoutUrl: session.url, sessionId: session.id };
 }

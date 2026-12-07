@@ -1,10 +1,11 @@
 import type Stripe from "stripe";
 import prisma from "./prisma";
 import { ApiError } from "./apiError";
+import { withParams } from "./returnUrl";
 import { stripe, toPence, appUrl, idOf, createCheckout, transferToProvider } from "./payments/stripe";
 
 /** Requester pays the delivery fee via Stripe Checkout. No commission: it all goes to the assignee. */
-export async function createDeliveryCheckout(jobId: string, requesterEmail: string, assigneeId: string) {
+export async function createDeliveryCheckout(jobId: string, requesterEmail: string, assigneeId: string, returnUrl?: string | null) {
   const job = await prisma.deliveryJob.findUnique({ where: { id: jobId } });
   if (!job) throw new ApiError(404, "Delivery job not found.");
 
@@ -27,8 +28,12 @@ export async function createDeliveryCheckout(jobId: string, requesterEmail: stri
     customerEmail: requesterEmail,
     transferGroup: `delivery_${job.id}`,
     metadata: { kind: "delivery_fee", deliveryJobId: job.id },
-    successUrl: appUrl(`/delivery/${job.id}?payment=success`),
-    cancelUrl: appUrl(`/delivery/${job.id}?payment=cancelled`),
+    successUrl: returnUrl
+      ? withParams(returnUrl, { payment: "success", deliveryJobId: job.id })
+      : appUrl(`/delivery/${job.id}?payment=success`),
+    cancelUrl: returnUrl
+      ? withParams(returnUrl, { payment: "cancelled", deliveryJobId: job.id })
+      : appUrl(`/delivery/${job.id}?payment=cancelled`),
   });
   return { checkoutUrl: session.url, sessionId: session.id };
 }

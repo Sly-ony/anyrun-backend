@@ -287,6 +287,7 @@ model Conversation {
   provider           AccountProfile @relation("ConversationProvider", fields: [providerId], references: [id])
   postId             String?
   post               Post?          @relation(fields: [postId], references: [id])
+  errandId           String?        // set when the chat negotiates an OPEN errand
   customerLastReadAt DateTime?
   providerLastReadAt DateTime?
   lastMessageAt      DateTime       @default(now())
@@ -297,6 +298,7 @@ model Conversation {
   @@unique([customerId, providerId, postId])
   @@index([customerId, lastMessageAt])
   @@index([providerId, lastMessageAt])
+  @@index([errandId])
 }
 
 model Message {
@@ -383,6 +385,7 @@ model Post {
   title         String
   description   String
   conversations Conversation[]
+  errands       ErrandRequest[] @relation("PostErrands") // a NEED post has exactly one: the job itself
   tags          String[]
   location      Json
   status        PostStatus     @default(OPEN)
@@ -410,6 +413,7 @@ model ErrandRequest {
   sourcePostId   String?
   conversationId String?
   runner         AccountProfile? @relation("ErrandRunner", fields: [runnerId], references: [id])
+  sourcePost     Post?          @relation("PostErrands", fields: [sourcePostId], references: [id])
   deliveredAt    DateTime?
   reminderSentAt DateTime?
   createdAt      DateTime       @default(now())
@@ -417,6 +421,8 @@ model ErrandRequest {
 
   order       OrderTx?
   deliveryJob DeliveryJob?
+
+  @@index([sourcePostId])
 }
 
 // ----------------------------------------------------------------------------

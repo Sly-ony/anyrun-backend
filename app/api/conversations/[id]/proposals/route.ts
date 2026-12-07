@@ -28,6 +28,13 @@ export async function POST(request: NextRequest, { params }: Params) {
     if (conv.post && conv.post.status !== "OPEN") {
       throw new ApiError(409, "This post is closed.");
     }
+    if (conv.errandId) {
+      const target = await prisma.errandRequest.findUnique({
+        where: { id: conv.errandId },
+        select: { status: true },
+      });
+      if (!target || target.status !== "OPEN") throw new ApiError(409, "This job is no longer open.");
+    }
     const active = await prisma.errandRequest.findFirst({
       where: { conversationId: id, status: { in: ["ACCEPTED", "IN_PROGRESS", "DELIVERED"] } },
       select: { id: true },

@@ -69,6 +69,10 @@ export async function POST(request: NextRequest, { params }: Params) {
       return tx.errandRequest.findUnique({ where: { id } });
     });
 
+    if (nextStatus === "CANCELLED" && errand.status === "OPEN" && errand.sourcePostId) {
+      await prisma.post.updateMany({ where: { id: errand.sourcePostId, type: "NEED" }, data: { status: "CLOSED" } });
+    }
+
     // Money moves after the status change is saved. If Stripe is unavailable the job still
     // completes/cancels and the daily cron retries the money movement (escrow stays HELD).
     // escrow: "RELEASED" | "REFUNDED" | "PENDING" (will retry) | null (nothing held)
