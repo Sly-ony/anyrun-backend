@@ -19,9 +19,7 @@ export async function POST(request: NextRequest) {
       include: { accountProfile: true },
     });
 
-    // Same error for "no such user" and "wrong password" so we don't leak
-    // which emails are registered. Also covers OAuth-only accounts, which
-    // have no passwordHash to compare against.
+    // Same error for "no such user" and "wrong password" so we don't leak which emails are registered.
     if (!user || !user.passwordHash) {
       throw new ApiError(401, "Invalid email or password.");
     }
@@ -32,24 +30,31 @@ export async function POST(request: NextRequest) {
     }
 
     if (!user.accountProfile) {
-      // Shouldn't happen given signup always creates both together, but
-      // fail clearly rather than issuing a session with no profile to match.
       throw new ApiError(500, "Account profile is missing. Contact support.");
     }
+    const profile = user.accountProfile;
 
-    if (!user.accountProfile.isActive) {
-      throw new ApiError(403, "This account has been deactivated.");
+    // Only reached with the right password, so telling them why is safe.
+    if (profile.deletedAt) {
+      throw new ApiError(403, "This account has been deactivated.", { code: "ACCOUNT_DEACTIVATED" });
+    }
+    if (!profile.isActive) {
+      throw new ApiError(403, "Your account has been suspended.", {
+        code: "ACCOUNT_SUSPENDED",
+        reason: profile.suspensionReason ?? null,
+        suspendedAt: profile.suspendedAt ?? null,
+      });
     }
 
     const token = signSession({
       sub: user.id,
-      accountProfileId: user.accountProfile.id,
-      roles: user.accountProfile.roles,
+      accountProfileId: profile.id,
+      roles: profile.roles,
     });
 
     const response = NextResponse.json({
       user: sanitizeUser(user),
-      profile: user.accountProfile,
+      profile,
       token,
     });
     setSessionCookie(response, token);
