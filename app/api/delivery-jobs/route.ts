@@ -1,10 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { requireAuth, requireRole } from "@/lib/guard";
+import { requireAuth } from "@/lib/guard";
 import { ApiError, handleApiError } from "@/lib/apiError";
 import { createDeliveryJobSchema } from "@/lib/validation/delivery";
-import { RUNNER_ROLE } from "@/lib/roles";
 import { parsePagination } from "@/lib/pagination";
+import { requireVerified } from "@/lib/verificationRequirements";
+import { anyRegionMatch } from "@/lib/region";
+import { asLocation, asLocationArray } from "@/lib/json";
 import type { Prisma } from "@prisma/client";
 
 export async function POST(request: NextRequest) {
@@ -16,19 +18,14 @@ export async function POST(request: NextRequest) {
     });
     const data = createDeliveryJobSchema.parse(body);
 
-    // Verify the caller actually owns the thing they're requesting delivery
-    // for, whichever kind it is.
+    // Verify the caller actually owns the thing they're requesting delivery for.
     if (data.errandRequestId) {
-      const errand = await prisma.errandRequest.findUnique({
-        where: { id: data.errandRequestId },
-      });
+      const errand = await prisma.errandRequest.findUnique({ where: { id: data.errandRequestId } });
       if (!errand) throw new ApiError(404, "Errand request not found.");
       if (errand.customerId !== auth.accountProfileId) {
         throw new ApiError(403, "Only the customer who posted this errand can request delivery for it.");
       }
-      const existing = await prisma.deliveryJob.findUnique({
-        where: { errandRequestId: errand.id },
-      });
+      const existing = await prisma.deliveryJob.findUnique({ where: { errandRequestId: errand.id } });
       if (existing) throw new ApiError(409, "A delivery job already exists for this errand.");
     } else if (data.relatedOrderId) {
       const order = await prisma.orderTx.findUnique({ where: { id: data.relatedOrderId } });
@@ -59,39 +56,85 @@ export async function POST(request: NextRequest) {
   }
 }
 
+/** What a runner may see before claiming a job: areas only, never the full street addresses. */
+function summarise(location: unknown) {
+  const l = asLocation(location);
+  return {
+    state: l.state,
+    city: l.city,
+    postcodeArea: l.postalCode ? l.postalCode.trim().split(/\s+/)[0] : null,
+  };
+}
+
+// GET /api/delivery-jobs
+//   (no filter)           jobs I requested (via my errands/orders)
+//   ?assignedToMe=true    jobs assigned to me
+//   ?available=true       open jobs I can claim (provider tier). Limited to my service regions
+//                         when I have any; add &allRegions=true to see every open job.
 export async function GET(request: NextRequest) {
   try {
     const auth = await requireAuth(request);
     const { searchParams } = new URL(request.url);
     const { skip, take, page, pageSize } = parsePagination(searchParams);
     const assignedToMe = searchParams.get("assignedToMe") === "true";
+    const available = searchParams.get("available") === "true";
+    const me = auth.accountProfileId;
 
-    let where: Prisma.DeliveryJobWhereInput;
+    const [myErrands, myOrders] = await Promise.all([
+      prisma.errandRequest.findMany({ where: { customerId: me }, select: { id: true } }),
+      prisma.orderTx.findMany({ where: { payerId: me }, select: { id: true } }),
+    ]);
 
-    if (assignedToMe) {
-      requireRole(auth, [RUNNER_ROLE]);
-      where = { assigneeId: auth.accountProfileId };
-    } else {
-      // "Mine" here means jobs the caller requested, which requires walking
-      // through their errands/orders since DeliveryJob has no requesterId
-      // field of its own.
-      const [myErrands, myOrders] = await Promise.all([
-        prisma.errandRequest.findMany({
-          where: { customerId: auth.accountProfileId },
-          select: { id: true },
-        }),
-        prisma.orderTx.findMany({
-          where: { payerId: auth.accountProfileId },
-          select: { id: true },
-        }),
-      ]);
-      where = {
-        OR: [
-          { errandRequestId: { in: myErrands.map((e) => e.id) } },
-          { relatedOrderId: { in: myOrders.map((o) => o.id) } },
-        ],
-      };
+    if (available) {
+      await requireVerified(auth, "PROVIDER");
+
+      const clauses: Prisma.DeliveryJobWhereInput[] = [{ status: "REQUESTED" }, { assigneeId: null }];
+      if (searchParams.get("allRegions") !== "true") {
+        const profile = await prisma.accountProfile.findUnique({
+          where: { id: me },
+          select: { serviceRegions: true },
+        });
+        const regions = asLocationArray(profile?.serviceRegions);
+        if (regions.length > 0) clauses.push(anyRegionMatch("pickupAddress", regions));
+      }
+
+      const candidates = await prisma.deliveryJob.findMany({
+        where: { AND: clauses },
+        orderBy: { createdAt: "desc" },
+        take: 500,
+      });
+
+      // Never offer a runner their own request. Done in memory (jobs link to their
+      // requester only through the errand/order, and nullable columns break NOT filters).
+      const mineErrands = new Set(myErrands.map((e) => e.id));
+      const mineOrders = new Set(myOrders.map((o) => o.id));
+      const open = candidates.filter(
+        (j) =>
+          !(j.errandRequestId && mineErrands.has(j.errandRequestId)) &&
+          !(j.relatedOrderId && mineOrders.has(j.relatedOrderId))
+      );
+
+      const items = open.slice(skip, skip + take).map((j) => ({
+        id: j.id,
+        status: j.status,
+        deliveryFee: j.deliveryFee,
+        scheduledAt: j.scheduledAt,
+        createdAt: j.createdAt,
+        pickup: summarise(j.pickupAddress),
+        dropoff: summarise(j.dropoffAddress),
+      }));
+
+      return NextResponse.json({ items, page, pageSize, total: open.length, available: true });
     }
+
+    const where: Prisma.DeliveryJobWhereInput = assignedToMe
+      ? { assigneeId: me }
+      : {
+          OR: [
+            { errandRequestId: { in: myErrands.map((e) => e.id) } },
+            { relatedOrderId: { in: myOrders.map((o) => o.id) } },
+          ],
+        };
 
     const [items, total] = await Promise.all([
       prisma.deliveryJob.findMany({ where, orderBy: { createdAt: "desc" }, skip, take }),

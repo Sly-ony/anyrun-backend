@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import prisma from "@/lib/prisma";
-import { requireAuth, requireRole } from "@/lib/guard";
+import { requireAuth } from "@/lib/guard";
 import { ApiError, handleApiError } from "@/lib/apiError";
-import { RUNNER_ROLE } from "@/lib/roles";
+import { requireVerified } from "@/lib/verificationRequirements";
 import { resolveDeliveryRequesterId } from "@/lib/deliveryAuth";
 import { notifyDeliveryUpdate } from "@/lib/notificationService";
 
@@ -10,15 +10,13 @@ interface Params {
   params: Promise<{ id: string }>;
 }
 
-// NOTE: until there's a proper dispatch/admin system for the founder's own
-// delivery company, any RUNNER-role account can self-assign an open delivery
-// job — same pattern as errand acceptance. Worth revisiting once delivery
-// staff become their own concept distinct from marketplace runners.
+// A verified provider (provider tier: identity/right to work/insurance/payout account)
+// claims an open delivery job. Find open jobs with GET /api/delivery-jobs?available=true.
 export async function POST(request: NextRequest, { params }: Params) {
   const { id } = await params;
   try {
     const auth = await requireAuth(request);
-    requireRole(auth, [RUNNER_ROLE]);
+    await requireVerified(auth, "PROVIDER");
 
     const job = await prisma.deliveryJob.findUnique({ where: { id } });
     if (!job) throw new ApiError(404, "Delivery job not found.");
@@ -27,6 +25,11 @@ export async function POST(request: NextRequest, { params }: Params) {
     }
     if (job.assigneeId) {
       throw new ApiError(409, "This delivery job has already been assigned.");
+    }
+
+    const requesterId = await resolveDeliveryRequesterId(job);
+    if (requesterId === auth.accountProfileId) {
+      throw new ApiError(400, "You cannot take your own delivery job.");
     }
 
     const result = await prisma.deliveryJob.updateMany({
@@ -40,7 +43,6 @@ export async function POST(request: NextRequest, { params }: Params) {
     const updated = await prisma.deliveryJob.findUnique({ where: { id } });
     if (updated) {
       try {
-        const requesterId = await resolveDeliveryRequesterId(updated);
         await notifyDeliveryUpdate(updated, requesterId, "A runner has been assigned to your delivery.");
       } catch (e) {
         console.error("Failed to notify requester of delivery assignment:", e);

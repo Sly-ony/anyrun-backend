@@ -13,10 +13,11 @@ export interface AuthContext {
 }
 
 /**
- * Verifies the request carries a valid session and returns the caller's
- * identity. Throws ApiError(401) otherwise. Every protected route (errands,
- * RFQs, catalog, orders, etc.) should start with `const auth = await
- * requireAuth(request);`.
+ * Verifies the request carries a valid session and returns the caller's identity.
+ *
+ *  401 "Authentication required."        no/invalid/expired token
+ *  401 "Session is no longer valid."     account no longer exists (or was deleted)
+ *  403 code ACCOUNT_SUSPENDED (+ reason) account was suspended by an admin
  */
 export async function requireAuth(request: NextRequest): Promise<AuthContext> {
   const payload = getAuthFromRequest(request);
@@ -24,15 +25,21 @@ export async function requireAuth(request: NextRequest): Promise<AuthContext> {
     throw new ApiError(401, "Authentication required.");
   }
 
-  // Re-check the profile still exists and is active on every request rather
-  // than trusting stale JWT claims — cheap given Mongo's document lookups,
-  // and it's how we catch e.g. a deactivated CLEANING_PROVIDER account.
+  // Re-check the profile on every request rather than trusting stale JWT claims.
   const profile = await prisma.accountProfile.findUnique({
     where: { id: payload.accountProfileId },
   });
 
-  if (!profile || !profile.isActive) {
+  if (!profile || profile.deletedAt) {
     throw new ApiError(401, "Session is no longer valid.");
+  }
+
+  if (!profile.isActive) {
+    throw new ApiError(403, "Your account has been suspended.", {
+      code: "ACCOUNT_SUSPENDED",
+      reason: profile.suspensionReason ?? null,
+      suspendedAt: profile.suspendedAt ?? null,
+    });
   }
 
   return {
@@ -54,8 +61,7 @@ export function requireRole(auth: AuthContext, allowed: AccountType[]): void {
 
 /**
  * Like requireAuth, but returns null instead of throwing when there's no
- * valid session. For endpoints that are publicly browsable (catalog search)
- * but can tailor results when the caller happens to be logged in.
+ * valid session. For publicly browsable endpoints that tailor results when logged in.
  */
 export async function getOptionalAuth(request: NextRequest): Promise<AuthContext | null> {
   try {
@@ -65,12 +71,9 @@ export async function getOptionalAuth(request: NextRequest): Promise<AuthContext
   }
 }
 
-
-
 /**
- * Providers must have admin-approved VAT + insurance before they can offer
- * services. Reads the flag fresh from the DB (not the JWT) so approval or
- * revocation takes effect immediately.
+ * Legacy check: providers with admin-approved VAT + insurance (PROVIDER_COMPLIANCE).
+ * New code should use requireVerified() from lib/verificationRequirements.ts.
  */
 export async function requireCanProvideServices(auth: AuthContext): Promise<void> {
   const profile = await prisma.accountProfile.findUnique({
