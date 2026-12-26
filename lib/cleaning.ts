@@ -56,6 +56,7 @@ export async function listSubcontractorWork(accountProfileId: string) {
   });
 
   return works
+    .filter((w) => w.errand.customerId !== accountProfileId)
     .filter((w) =>
       w.subcontractorId === accountProfileId ||
       states.length === 0 ||

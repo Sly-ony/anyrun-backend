@@ -76,7 +76,7 @@ Statuses: `OPEN`, `ACCEPTED`, `IN_PROGRESS`, `DELIVERED`, `COMPLETED` (or `CANCE
 
 ## 6. Cleaning
 
-Cleaning requests are private. Other users never see them.
+Cleaning requests are private. Other users never see them, and cleaning posts never appear in feeds or public post lists.
 
 ### If you want cleaning
 
@@ -105,7 +105,7 @@ You see only the area until you are chosen, then the address. You are paid when 
 
 - **Get paid:** `POST /api/account/payout-account` returns a Stripe link; `GET` shows the status.
 - Mobile apps may send `{ returnUrl }` (must be an allowed https link).
-- `GET /api/orders?role=payer|payee`, `GET /api/orders/{id}`, `GET /api/account/revenue?role=`
+- `GET /api/orders?role=payer|payee`, `GET /api/orders/{id}`, `GET /api/account/revenue?role=` (includes `cleaningEarnings` for cleaning work)
 
 ## 8. Delivery
 

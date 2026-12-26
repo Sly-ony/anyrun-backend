@@ -53,7 +53,7 @@ export async function POST(request: NextRequest, { params }: Params) {
         const categoryIds = await managedCategoryIds();
         const location = asLocation(errand.location);
         const all = await prisma.accountProfile.findMany({
-          where: { jobCategoryIds: { hasSome: categoryIds }, isActive: true, deletedAt: null, id: { not: company.id } },
+          where: { jobCategoryIds: { hasSome: categoryIds }, isActive: true, deletedAt: null, id: { notIn: [company.id, errand.customerId] } },
           select: { id: true, serviceRegions: true },
         });
         const nearby = all.filter((c) => {

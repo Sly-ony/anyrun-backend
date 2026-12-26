@@ -65,7 +65,7 @@ To block one, use *Suspend a user* below. To approve documents, use *Document re
 | 8. Start, then finish | `POST .../{id}/status` `{ "status": "IN_PROGRESS" }`, then `"DELIVERED"` |
 | 9. Customer confirms | The subcontractor is paid |
 
-- `price` in step 5 is the subcontractor's pay. It cannot exceed the customer's price; the difference is the company's margin.
+- **Two prices:** step 4 agrees what the customer pays (for example £40). Step 5 sets what the subcontractor gets (for example £25). The company keeps the £15. Subcontractors see only £25, and it cannot exceed £40.
 - `details` is shown to subcontractors, so leave out names, addresses and phone numbers.
 - You can publish again to edit, until a subcontractor is chosen.
 - To cancel before delivery: `POST .../{id}/status` `{ "status": "CANCELLED" }`. Held money is refunded.
@@ -157,3 +157,74 @@ if (!res.ok) throw new Error((await res.json()).error);
 const objectUrl = URL.createObjectURL(await res.blob());
 // use it in <img>, <iframe> or a download link
 ```
+
+## Response formats
+
+### `GET /api/admin/cleaning/subcontractors`
+
+```json
+{ "items": [{
+    "id": "profileId", "name": "Sam Lee", "email": "sam@x.co.uk", "phone": "+44...", "avatarUrl": null,
+    "accountKind": "INDIVIDUAL", "businessName": null, "isActive": true,
+    "serviceRegions": [{ "state": "Greater London", "city": "London" }],
+    "payoutsEnabled": true,
+    "categories": [{ "id": "…", "name": "Cleaning", "verification": "PENDING" }],
+    "jobs": { "assigned": 1, "completed": 4 },
+    "createdAt": "…"
+  }], "page": 1, "pageSize": 20, "total": 1 }
+```
+`verification`: `NOT_REQUIRED`, `NOT_SUBMITTED`, `PENDING`, `APPROVED`, `REJECTED`.
+
+### `GET /api/admin/cleaning/subcontractors/{id}`
+
+The name is at `user.name`, not at the top level.
+
+```json
+{ "user": { "name": "…", "email": "…", "phone": "…", "avatarUrl": null },
+  "profile": { "id": "…", "isActive": true, "serviceRegions": [], "jobCategoryIds": [] },
+  "verification": { "items": [], "basic": {}, "provider": {} },
+  "documents": [{ "id": "verificationId", "type": "IDENTITY_DOCUMENT", "status": "APPROVED",
+                  "documents": [{ "title": "Passport", "url": "…" }] }],
+  "work": [{ "id": "…", "errandId": "…", "price": 90, "status": "COMPLETED" }] }
+```
+To open a file: `/api/admin/verifications/{documents[i].id}/documents/{j}`, where `j` is the position in `documents[i].documents`.
+
+### `GET /api/admin/cleaning/jobs`
+
+`items[]` are job records (`id, description, location, serviceAddress, budget, agreedPrice, status, createdAt, …`) plus:
+
+```json
+{ "customer": { "id": "…", "user": { "name": "…", "email": "…", "phone": "…" } },
+  "cleaningWork": { "price": 90, "status": "OPEN", "subcontractorId": null, "_count": { "interests": 2 } },
+  "order": { "escrowStatus": "HELD" },
+  "unreadFromCustomer": 0 }
+```
+`cleaningWork` is `null` until published; `order` is `null` until paid.
+
+### `GET /api/admin/cleaning/jobs/{id}`
+
+```json
+{ "errand": { "id": "…", "status": "ACCEPTED", "agreedPrice": 120,
+              "cleaningWork": { "status": "OPEN", "price": 90, "subcontractorId": null, "interests": [] } },
+  "customer": { "id": "…", "user": { "name": "…", "email": "…", "phone": "…" } },
+  "messages": [{ "id": "…", "senderId": "…", "type": "PRICE_PROPOSAL", "body": null, "amount": 120, "proposalStatus": "PENDING" }],
+  "order": null,
+  "interested": [{ "id": "profileId", "isActive": true, "stripePayoutsEnabled": true,
+                   "user": { "name": "…", "email": "…", "phone": "…" } }] }
+```
+**Assign list:** show `interested[]` and send `interested[].id` as `subcontractorId`. Do not use the ids in `errand.cleaningWork.interests`. A message is from the customer when `senderId` equals `customer.id`.
+
+## Money on cleaning jobs
+
+Cleaning has no commission rate. The company keeps the customer's price minus the subcontractor's pay.
+
+`GET /api/admin/orders` and `/{id}` now give these on every order. **Show them; do not calculate `amount - commissionAmount`.**
+
+| Field | Meaning |
+|---|---|
+| `isCleaning` | Cleaning order |
+| `providerId`, `providerName` | Who is paid. For cleaning, the subcontractor (`null` until chosen). `payeeId` is the company |
+| `providerReceives` | Their pay (`null` until the job is published) |
+| `platformEarns` | What the platform keeps |
+
+`GET /api/admin/revenue` adds `cleaning: { orderCount, grossAmount, refundedAmount, earned, expected }`. `earned` is from released payments, `expected` from money still held. These orders are also counted under `ERRAND`, so do not add them to the totals.
