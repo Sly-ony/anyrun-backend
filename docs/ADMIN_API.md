@@ -1,178 +1,159 @@
-# Anyrun: Admin API Reference
+# Anyrun Admin Guide (API)
 
-Admin endpoints, written from the current code. For everything a normal account can call see `USER_API.md`.
+For the developer building the admin portal. Everything a normal account does is in `USER_API.md`.
 
-## Conventions
+## The basics
 
-- **Auth:** `Authorization: Bearer <token>` or the `anyrun_session` cookie. Missing/invalid → `401 { "error": "Authentication required." }`.
-- **Errors:** always `{ "error": "message" }`, sometimes with extra fields (e.g. `code`). `400` validation · `403` not permitted · `404` not found · `409` conflict/invalid state · `502` Stripe failure.
-- **Pagination:** `?page=1&pageSize=20` (max 100) → `{ "items": [], "page": 1, "pageSize": 20, "total": 0 }`.
-- **IDs** are `cuid()` strings. Dates are ISO-8601. Money is in GBP pounds (e.g. `15.5`).
-- **Sanitized `user`:** `{ id, email, phone, oauthProvider, name, avatarUrl, createdAt, updatedAt }`.
-- **`profile`** is the full `AccountProfile` row (roles, accountKind, address, businessName, businessAddress, companyRegistrationNumber, vatNumber, vatRegistered, serviceRegions, isActive, adminRole, jobCategoryIds, suspension fields, stripeAccountId, stripePayoutsEnabled, source, deletedAt, timestamps).
+- **Sign in** with `POST /api/auth/login`, then send `Authorization: Bearer <token>` (or use the session cookie).
+- **Errors** look like `{ "error": "message" }`. `400` bad input, `401` not signed in, `403` not allowed, `404` not found, `409` not possible right now, `502` Stripe failed, `503` not set up.
+- **Lists** accept `?page=1&pageSize=20` (max 100) and return `{ items, page, pageSize, total }`.
+- **Money** is in pounds (`15.5`). Dates are ISO-8601.
 
-### Admin roles and capabilities
+## Who can do what
 
-`AccountProfile.adminRole`: `SUPER_ADMIN`, `DEVELOPER`, `EDITOR`, `SUPPORT` or `null`. Failing a check → `403 { "error": "This action requires the MANAGE_USERS admin capability." }` (super-admin-only routes say `"This action requires the super admin role."`).
-
-| Capability | SUPER_ADMIN | DEVELOPER | EDITOR | SUPPORT |
+| Permission | Super admin | Developer | Editor | Support |
 |---|---|---|---|---|
-| MANAGE_ADMINS | ✅ | | | |
-| VIEW_COMMISSION_RATES | ✅ | ✅ | | |
-| MANAGE_COMMISSION_RATES | ✅ | | | |
-| MANAGE_CONTENT | ✅ | ✅ | ✅ | |
-| MANAGE_USERS | ✅ | ✅ | | ✅ |
-| MANAGE_DISPUTES | ✅ | ✅ | | ✅ |
-| MANAGE_JOB_CATEGORIES | ✅ | ✅ | | |
-| MANAGE_VERIFICATIONS | ✅ | ✅ | | |
-| VIEW_PLATFORM_DATA | ✅ | ✅ | | ✅ |
-| VIEW_AUDIT_LOG | ✅ | ✅ | | |
-| MANAGE_WITHDRAWALS | ✅ | ✅ | | ✅ (unused now: payouts go through Stripe) |
+| Add or remove admins, add businesses | Yes | | | |
+| Change commission rates | Yes | | | |
+| See commission rates | Yes | Yes | | |
+| Blog and adverts | Yes | Yes | Yes | |
+| Cleaning and subcontractors | Yes | Yes | | Yes |
+| Users and disputes | Yes | Yes | | Yes |
+| View jobs, orders, deliveries, revenue | Yes | Yes | | Yes |
+| Categories, document review, audit log | Yes | Yes | | |
 
-The first super admin is created by the seed script (`ADMIN_EMAIL`/`ADMIN_PASSWORD`), never by the API.
+The first super admin is created by the seed script (`ADMIN_EMAIL`, `ADMIN_PASSWORD`).
 
 ---
 
-## 1. Admin management (super admin only)
+## Cleaning
 
-| Method & path | Body | Response |
-|---|---|---|
-| `GET /api/admin/admins` | | `{ admins: [profile] }` oldest first |
-| `POST /api/admin/admins` | `{ email, role: "EDITOR"\|"SUPPORT"\|"DEVELOPER" }` | `{ profile }` |
-| `DELETE /api/admin/admins/{accountProfileId}` | | `{ profile }` (adminRole null) |
+The owners handle all cleaning. Customers' requests are private, and the admin portal is where they are managed.
 
-Errors: `404 No account with that email exists yet — they must sign up first.` · `400 Cannot change the role of a super admin…` · `400 This account has no admin role to revoke.` Audit: `ADMIN_ROLE_GRANTED` / `ADMIN_ROLE_REVOKED`.
+### One-time setup
 
-## 2. Commission rates
+1. Create the company's business account: `POST /api/admin/businesses`.
+2. Appoint it: `POST /api/admin/cleaning-company` `{ "accountProfileId": "..." }`. `GET` on the same path shows the current one. Nobody needs to sign in as this account; it is the name customers see in chat and on their payment records.
+3. Mark every cleaning and cleaning-related category (for example Cleaning, Window Cleaning, Carpet Cleaning): `PATCH /api/job-categories/{id}` `{ "companyManaged": true }`. **Check this for "Cleaning" itself**, or cleaning jobs will be posted publicly.
 
-Rates are fractions of the job price (`0.15` = 15%). Stripe's processing fee is absorbed out of this commission.
+### Subcontractors page
 
-- `GET /api/admin/commission-rates` (VIEW_COMMISSION_RATES) → `{ rates: [{ sourceType, rate, source: "database_override"|"env_default", updatedAt, updatedBy }] }` for `ERRAND`, `RFQ_QUOTATION`, `CATALOG_PURCHASE`, `CLEANING_BOOKING` (only `ERRAND` is used by the live flows).
-- `PATCH /api/admin/commission-rates/{sourceType}` (MANAGE_COMMISSION_RATES) body `{ rate: 0..1 }` → `{ rate: <CommissionRate row> }` (read `response.rate.rate`). Audit `COMMISSION_RATE_UPDATED`.
+Anyone who selects a cleaning category is automatically a subcontractor.
 
-## 3. Verification review
+| Call | Shows |
+|---|---|
+| `GET /api/admin/cleaning/subcontractors?q=` | Name, email, phone, regions, categories and certificate status, payout status, job counts. `q` searches name, email, phone |
+| `GET /api/admin/cleaning/subcontractors/{id}` | Full profile, documents, verification checklist and work history |
 
-Every checklist item a user submits lands here, **one row per item**.
+To block one, use *Suspend a user* below. To approve documents, use *Document review*.
 
-`type` values: `IDENTITY_DOCUMENT`, `RIGHT_TO_WORK`, `PUBLIC_LIABILITY_INSURANCE`, `COMPANY_REGISTRATION`, `JOB_CATEGORY` (plus legacy `BUSINESS`, `PROVIDER_COMPLIANCE`).
+### Cleaning jobs, step by step
 
-### `GET /api/admin/verifications` (MANAGE_VERIFICATIONS)
+`{id}` is the job (errand) id in every call.
 
-Query: `status` (default `PENDING`; `ALL` for everything), `type`, `page`, `pageSize`. Oldest first.
+| Step | Call |
+|---|---|
+| 1. See requests | `GET /api/admin/cleaning/jobs?status=OPEN` (`unreadFromCustomer` shows new messages) |
+| 2. Open one | `GET /api/admin/cleaning/jobs/{id}` returns `{ errand, customer, messages, order, interested }` |
+| 3. Talk or propose a price | `POST .../{id}/messages` `{ "body": "...", "amount": 120 }` (either or both) |
+| 4a. Accept the customer's posted price | `POST .../{id}/agree` `{}` |
+| 4b. Accept a price the customer proposed | `POST .../{id}/agree` `{ "proposalMessageId": "..." }` |
+| 4c. Or the customer accepts your price | Nothing for you to do |
+| 5. Post it to subcontractors | `POST .../{id}/publish` `{ "price": 90, "details": "..." }` |
+| 6. Customer pays | Wait until `order.escrowStatus` is `HELD` |
+| 7. Choose a subcontractor | `POST .../{id}/assign` `{ "subcontractorId": "..." }` |
+| 8. Start, then finish | `POST .../{id}/status` `{ "status": "IN_PROGRESS" }`, then `"DELIVERED"` |
+| 9. Customer confirms | The subcontractor is paid |
 
-```json
-{ "items": [{
-  "id": "…", "accountProfileId": "…", "type": "IDENTITY_DOCUMENT", "jobCategoryId": null,
-  "status": "PENDING", "documentType": "PASSPORT", "expiresAt": null,
-  "documents": [{ "title": "Passport", "url": "https://…" }],
-  "notes": null, "rejectionReason": null, "reviewedBy": null,
-  "submittedAt": "…", "reviewedAt": null
-}], "page": 1, "pageSize": 20, "total": 1 }
+- `price` in step 5 is the subcontractor's pay. It cannot exceed the customer's price; the difference is the company's margin.
+- `details` is shown to subcontractors, so leave out names, addresses and phone numbers.
+- You can publish again to edit, until a subcontractor is chosen.
+- To cancel before delivery: `POST .../{id}/status` `{ "status": "CANCELLED" }`. Held money is refunded.
+- Subcontractors see jobs in their regions (all regions if they have set none).
+
+---
+
+## Admins (super admin only)
+
+- `GET /api/admin/admins`
+- `POST /api/admin/admins` `{ email, role: "EDITOR" | "SUPPORT" | "DEVELOPER" }`. The person must already have an account.
+- `DELETE /api/admin/admins/{accountProfileId}`
+
+## Users
+
+- `GET /api/admin/users?email=&suspended=true`
+- `GET /api/admin/users/{accountProfileId}`
+- `POST /api/admin/users/{id}/suspend` `{ reason }`: blocks them immediately. Admins cannot be suspended.
+- `POST /api/admin/users/{id}/reinstate`
+- `GET /api/admin/risk-accounts?level=HIGH|MEDIUM`: accounts with repeated disputes or cancellations.
+
+## Document review
+
+- `GET /api/admin/verifications?status=PENDING&type=` (`status=ALL` for everything), oldest first.
+- `POST /api/admin/verifications/{id}/review` `{ "decision": "APPROVED" }` or `{ "decision": "REJECTED", "rejectionReason": "..." }`.
+
+Types: `IDENTITY_DOCUMENT`, `RIGHT_TO_WORK`, `PUBLIC_LIABILITY_INSURANCE`, `COMPANY_REGISTRATION`, `JOB_CATEGORY`. The user is notified of the result. Documents are stored privately.
+
+## Job categories
+
+- `POST /api/job-categories` `{ name, description?, requiresVerification?, companyManaged? }`
+- `PATCH /api/job-categories/{id}` with any of those, or `isActive`
+- `POST /api/job-categories/{id}/related` `{ relatedCategoryId }` and `DELETE /api/job-categories/{id}/related/{relatedId}`
+
+"Related" only affects the feed. It does not make a category a cleaning category; `companyManaged` does.
+
+## Businesses added by an admin (super admin only)
+
+- `GET /api/admin/businesses?source=USER|ADMIN|ALL&q=`
+- `POST /api/admin/businesses`: `name, email, password, businessName, businessAddress, companyRegistrationNumber` are required; `phone, avatarUrl, address, serviceRegions, vatNumber, insuranceDocumentUrl, documents` are optional. The company registration is approved automatically.
+- `GET`, `PATCH`, `DELETE /api/admin/businesses/{id}`. Only admin-added businesses can be changed or deleted; deleting is refused while jobs are unfinished.
+- `POST /api/admin/businesses/{id}/documents` `{ documents: [{ title, url }], notes? }`
+
+## Disputes
+
+- `GET /api/disputes?status=` and `GET /api/disputes/{id}`
+- `GET /api/admin/errands/{id}`: the case file (people, payment, timeline, and chat if disputed).
+- `POST /api/disputes/{id}/manage` `{ status: "IN_REVIEW" | "RESOLVED" | "DISMISSED", resolutionNotes?, assignedToId? }`. **Does not move money.**
+- `POST /api/admin/errands/{id}/resolve-dispute` `{ outcome, providerShare?, resolutionNotes }`. **Moves the money.**
+
+| Outcome | Result |
+|---|---|
+| `RELEASE_TO_PROVIDER` | Job completed, provider paid |
+| `REFUND_CUSTOMER` | Job cancelled, customer refunded |
+| `SPLIT` with `providerShare` | Provider paid that share, rest refunded |
+
+If Stripe fails you get `502`, nothing changes, and you can retry.
+
+## Content
+
+- `POST /api/blog` `{ title, slug, content, coverImageUrl?, status? }`, `DELETE /api/blog/{id}`, `GET /api/blog?status=DRAFT`
+- `POST /api/adverts` `{ title, imageUrl, linkUrl?, placement?, startDate?, endDate?, isActive? }`, `DELETE /api/adverts/{id}`
+
+## Money and reports
+
+- `GET /api/admin/errands?status&category&customerId&runnerId&state&city`
+- `GET /api/admin/orders?sourceType&paymentStatus&payerId&payeeId&startDate&endDate`, `GET /api/admin/orders/{id}`
+- `GET /api/admin/delivery-jobs?status&assigneeId`, `GET /api/admin/delivery-jobs/{id}`
+- `GET /api/admin/revenue?startDate&endDate&paymentStatus=PAID|ALL`
+- `GET /api/admin/commission-rates`, `PATCH /api/admin/commission-rates/{sourceType}` `{ rate }` (`0.15` = 15%). Cleaning does not use a rate.
+- `GET /api/admin/audit-log?action&adminId&targetType`
+
+## Automatic daily task
+
+`GET /api/cron/stale-jobs` (with `Authorization: Bearer <CRON_SECRET>`) reminds customers to confirm after 3 days, completes jobs after 7 days, retries failed payments, and warns about expiring insurance.
+
+## Viewing uploaded documents
+
+`GET /api/admin/verifications/{id}/documents/{index}` returns the file itself (`index` starts at 0).
+Do not link to `documents[].url`: private files refuse direct access.
+
+With a Bearer token, fetch the file first, then show it:
+
+```js
+const res = await fetch(`${API}/api/admin/verifications/${id}/documents/${i}`, {
+  headers: { Authorization: `Bearer ${token}` },
+});
+if (!res.ok) throw new Error((await res.json()).error);
+const objectUrl = URL.createObjectURL(await res.blob());
+// use it in <img>, <iframe> or a download link
 ```
-
-- `documentType` (identity only): `PASSPORT`, `DRIVING_LICENCE`, `IMMIGRATION_RESIDENCY`.
-- `expiresAt` (insurance only, optional): an approved item stops counting once it passes this date.
-- Company registration rows: the submitted number is on the account's `profile.companyRegistrationNumber` (fetch with `GET /api/admin/users/{accountProfileId}`).
-- Identity and insurance documents are uploaded to the **private** store, so open them through your admin tooling, not a public link.
-
-### `POST /api/admin/verifications/{id}/review`
-
-Body: `{ "decision": "APPROVED" }` or `{ "decision": "REJECTED", "rejectionReason": "…" }` (reason required when rejecting).
-Response `{ verification }`. Errors: `409 Only a PENDING verification can be reviewed.`
-
-Side effects: the user gets a `VERIFICATION_UPDATE` notification; for `COMPANY_REGISTRATION` the public `vatRegistered` badge is set to `decision == APPROVED && vatNumber supplied`; legacy `PROVIDER_COMPLIANCE` toggles `canProvideServices`. Audit `VERIFICATION_REVIEWED` (includes the type).
-
-A user's progress bar is computed from approved items, so approving 1 of 3 moves it to 33%; a rejected item lets them resubmit just that one.
-
-## 4. Job categories
-
-Public `GET /api/job-categories` and `GET /api/job-categories/{id}` (see USER_API). Writes need MANAGE_JOB_CATEGORIES.
-
-- `POST /api/job-categories` body `{ name, description?, requiresVerification? }` → `201 { category }`. `409` duplicate name.
-- `PATCH /api/job-categories/{id}` body any of `{ name, description, requiresVerification, isActive }` → `{ category }`.
-- Related categories (feed's "related" slice): `POST /api/job-categories/{id}/related` body `{ relatedCategoryId }` → `201 { relation }`; `DELETE /api/job-categories/{id}/related/{relatedId}` → `{ success: true }`. Relations are symmetric. Errors: `400` self-relation, `409` already related, `404` not related. Audit `CATEGORY_RELATION_ADDED/REMOVED`.
-
-## 5. Content (MANAGE_CONTENT)
-
-- `POST /api/blog` body `{ title, slug (lowercase-hyphen), content, coverImageUrl?, status?: "DRAFT"|"PUBLISHED" }` → `201 { post }`. `409` slug taken.
-- `DELETE /api/blog/{id}` → `{ success: true }` (hard delete).
-- `GET /api/blog?status=DRAFT` needs MANAGE_CONTENT, otherwise only published posts are returned (public).
-- `POST /api/adverts` body `{ title, imageUrl, linkUrl?, placement?, startDate?, endDate?, isActive? }` → `201 { advert }`; `DELETE /api/adverts/{id}` → `{ success: true }`.
-
-## 6. Users (MANAGE_USERS)
-
-- `GET /api/admin/users?suspended=true&email=…` → `{ items: [{ user, profile }], … }` newest first.
-- `GET /api/admin/users/{accountProfileId}` → `{ user, profile }`.
-- `POST /api/admin/users/{id}/suspend` body `{ reason }` → `{ profile }`. Blocks every authenticated endpoint immediately; the user is notified. `400` for admin accounts, `409` already suspended. Audit `USER_SUSPENDED`.
-- `POST /api/admin/users/{id}/reinstate` → `{ profile }`. `409` if not suspended. Audit `USER_REINSTATED`.
-- `GET /api/admin/risk-accounts?level=HIGH|MEDIUM` → accounts with ≥2 disputes against them or ≥2 cancellations, scored: `{ items: [{ profileId, name, email, accountKind, isActive, risk: { level, reasons[], closedJobs, cancelledByThem, cancelRate, disputesAgainst, disputesRaised } }], … }`, HIGH first.
-
-## 7. Businesses added by an admin (super admin only)
-
-- `GET /api/admin/businesses?source=USER|ADMIN|ALL&q=` → `{ items: [{ user, profile }], … }`.
-- `POST /api/admin/businesses` body:
-
-```json
-{
-  "name": "Pat Jones", "email": "ops@acme.co.uk", "phone": "+447700900000", "password": "min-8-chars",
-  "businessName": "Acme Cleaning Ltd",
-  "businessAddress": { "addressLine1": "10 High St", "city": "Manchester", "state": "Greater Manchester", "postalCode": "M1 1AE" },
-  "companyRegistrationNumber": "12345678",
-  "serviceRegions": [], "vatNumber": "GB123456789", "insuranceDocumentUrl": "https://…",
-  "documents": [{ "title": "Certificate", "url": "https://…" }]
-}
-```
-  → `201 { user, profile }`. The company registration is created **already approved** (admin vouches); `vatRegistered` is true when a VAT number is given. The business still has to submit insurance and complete Stripe payout setup before it can provide work. `409` duplicate email/phone/company number/business name.
-- `GET /api/admin/businesses/{id}` → `{ user, profile, documents: [Verification] }` (works for user-registered ones too, read-only).
-- `PATCH /api/admin/businesses/{id}` (admin-added only) any of name, email, phone, avatarUrl, password (resets it), address, businessName, businessAddress, serviceRegions, vatNumber, insuranceDocumentUrl. The company registration number cannot be changed here.
-- `DELETE /api/admin/businesses/{id}` soft-deletes (deactivates + hides). `409` if the business has unfinished jobs.
-- `POST /api/admin/businesses/{id}/documents` body `{ documents: [{title,url}], notes? }` → `201 { verification }` (auto-approved `COMPANY_REGISTRATION`).
-- Audit: `BUSINESS_CREATED`, `BUSINESS_UPDATED`, `BUSINESS_DELETED`, `BUSINESS_DOCUMENTS_ADDED`.
-
-## 8. Disputes
-
-Anyone can raise one (see USER_API). Admins (MANAGE_DISPUTES):
-
-- `GET /api/disputes?status=OPEN|IN_REVIEW|RESOLVED|DISMISSED` returns every dispute for admins.
-- `GET /api/disputes/{id}` → `{ dispute }`.
-- `POST /api/disputes/{id}/manage` body `{ status: "IN_REVIEW"|"RESOLVED"|"DISMISSED", resolutionNotes?, assignedToId? }` (notes required for RESOLVED/DISMISSED). **This only updates the dispute record and notifies the raiser; it does not move money.** Audit `DISPUTE_UPDATED`.
-- `GET /api/admin/errands/{id}` is the **case file**: `{ errand, customer, runner, post, conversationId, messages, order, deliveryJob, disputes, timeline, reviews }`. `customer`/`runner` are `{ user, profile, stats: { jobsCompleted, jobsCancelled, disputesRaised, disputesAgainst }, risk: { level, reasons, cancelRate } }`. `messages` is included only when a dispute exists (up to 1000, each with `originalBody` for masked messages and `senderRole`), otherwise `null`. Every view is audited as `ERRAND_CASE_VIEWED`.
-
-### `POST /api/admin/errands/{id}/resolve-dispute` (MANAGE_DISPUTES)
-
-Settles the job and moves the money in one step.
-
-| `outcome` | Job becomes | Money |
-|---|---|---|
-| `RELEASE_TO_PROVIDER` | COMPLETED | provider paid, minus commission |
-| `REFUND_CUSTOMER` | CANCELLED | customer refunded in full |
-| `SPLIT` (needs `providerShare`) | COMPLETED | provider paid `providerShare` minus commission, remainder refunded |
-
-Body: `{ "outcome": "SPLIT", "providerShare": 40, "resolutionNotes": "Work was half done." }`
-Response: `{ errand, disputes: [resolved], escrow }` where `escrow` is `{ net, commission, refund }` (release/split), `{ refunded }` (refund) or `null` (no money held).
-
-All open disputes on the job become `RESOLVED`, both parties are notified, audit `DISPUTE_ESCROW_RESOLVED`. Stripe is called first: if it fails you get `502` and **nothing is changed**, so it is safe to retry. Errors: `409` no open dispute / job already finished / split without held money; `400` `providerShare` ≥ job price.
-
-## 9. Platform data (VIEW_PLATFORM_DATA, read-only)
-
-- `GET /api/admin/errands` filters `status, category, customerId, runnerId, state, city`.
-- `GET /api/admin/orders` filters `sourceType, paymentStatus, payerId, payeeId, startDate, endDate`; `GET /api/admin/orders/{id}` → `{ order, payment }`. An order has `escrowStatus` (`NONE|HELD|RELEASED|REFUNDED`), `refundedAmount`, `commissionRate`, `commissionAmount`, `stripePaymentIntentId`, `stripeChargeId`, `stripeTransferId`.
-- `GET /api/admin/delivery-jobs` filters `status, assigneeId`; `GET /api/admin/delivery-jobs/{id}` → `{ job, payment }`.
-- `GET /api/admin/revenue?startDate&endDate&paymentStatus=PAID|ALL` → `{ range, paymentStatusFilter, totals: { orderCount, grossAmount, commissionAmount }, bySourceType: [...], deliveryFees: { jobCount, totalAmount } }`. Revenue is commission; delivery fees are shown separately and are not income.
-
-Money now moves through Stripe, so there are no deposit/withdrawal endpoints. Check payments and payouts in the Stripe dashboard (the order stores the Stripe ids).
-
-## 10. Audit log (VIEW_AUDIT_LOG)
-
-`GET /api/admin/audit-log?action=&adminId=&targetType=` → `{ items: [{ id, adminId, action, targetType, targetId, metadata, createdAt }], … }`.
-
-Logged actions: `ADMIN_ROLE_GRANTED`, `ADMIN_ROLE_REVOKED`, `USER_SUSPENDED`, `USER_REINSTATED`, `COMMISSION_RATE_UPDATED`, `VERIFICATION_REVIEWED`, `DISPUTE_UPDATED`, `DISPUTE_ESCROW_RESOLVED`, `ERRAND_CASE_VIEWED`, `BUSINESS_CREATED`, `BUSINESS_UPDATED`, `BUSINESS_DELETED`, `BUSINESS_DOCUMENTS_ADDED`, `CATEGORY_RELATION_ADDED`, `CATEGORY_RELATION_REMOVED`. Content edits and job-category create/edit are not logged.
-
-## 11. Background job
-
-`GET /api/cron/stale-jobs` (Vercel Cron, daily 08:00, `Authorization: Bearer $CRON_SECRET`): reminds customers 72h after delivery, auto-completes after 7 days (then releases the money), and retries any money movement that failed (completed-but-HELD → release, cancelled-but-HELD → refund). Jobs under an open dispute are skipped. It also sends each provider one reminder 14 days before their insurance expires. Returns `{ checked, reminded, autoCompleted, skippedDisputes, retried: { released, refunded }, insuranceReminders }`.
-
-## Known gaps
-
-- No admin screen/endpoint to force-complete a stuck delivery job.
-- `COMMISSION` source types for RFQ/catalog/cleaning remain in the enum but no live flow uses them.
