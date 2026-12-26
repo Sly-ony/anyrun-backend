@@ -3,6 +3,8 @@ import prisma from "@/lib/prisma";
 import { requireAuth } from "@/lib/guard";
 import { ApiError, handleApiError } from "@/lib/apiError";
 import { updateErrandSchema } from "@/lib/validation/errand";
+import { isCleaningCompany } from "@/lib/cleaning";
+import { findJobCategoryByName } from "@/lib/verificationRules";
 
 interface Params {
   params: Promise<{ id: string }>;
@@ -17,6 +19,11 @@ export async function GET(request: NextRequest, { params }: Params) {
 
     const isParty =
       errand.customerId === auth.accountProfileId || errand.runnerId === auth.accountProfileId;
+
+    // A cleaning request is visible only to the customer, the company and admins.
+    if (errand.isCleaning && !isParty && !auth.adminRole && !(await isCleaningCompany(auth.accountProfileId))) {
+      throw new ApiError(404, "Errand request not found.");
+    }
 
     // Only the two people on the job learn about disputes and payment.
     let dispute = null;
@@ -65,6 +72,12 @@ export async function PATCH(request: NextRequest, { params }: Params) {
       throw new ApiError(400, "Request body must be valid JSON.");
     });
     const data = updateErrandSchema.parse(body);
+    if (data.category !== undefined) {
+      const next = await findJobCategoryByName(data.category);
+      if (errand.isCleaning || next?.companyManaged) {
+        throw new ApiError(409, "A job cannot be moved into or out of cleaning. Cancel it and post a new one.");
+      }
+    }
 
     const updated = await prisma.errandRequest.update({ where: { id }, data });
     return NextResponse.json({ errand: updated });

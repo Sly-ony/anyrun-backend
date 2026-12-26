@@ -157,6 +157,9 @@ export async function getRequirements(accountProfileId: string, kind: "INDIVIDUA
  * PROVIDER -> accept a job, comment on a job post, post an offer (needs BASIC too).
  */
 export async function requireVerified(auth: AuthContext, tier: Tier): Promise<void> {
+  // The admin-appointed cleaning company is vouched for by the platform.
+  if (auth.roles.includes("CLEANING_PROVIDER")) return;
+
   const r = await getRequirements(auth.accountProfileId, auth.accountKind);
   const needed = tier === "PROVIDER" ? ["BASIC", "PROVIDER"] : ["BASIC"];
   const missing = r.items

@@ -4,6 +4,7 @@ import { findJobCategoryByName, hasApprovedCategoryVerification } from "./verifi
 import { requireVerified } from "./verificationRequirements";
 import { assertWithinNewAccountLimit } from "./accountLimits";
 import type { AuthContext } from "./guard";
+import { isCleaningCompany } from "./cleaning";
 
 /**
  * Accepting means agreeing to the customer's posted price (errand.budget).
@@ -14,6 +15,9 @@ export async function acceptJobAtPostedPrice(auth: AuthContext, errandId: string
 
   const errand = await prisma.errandRequest.findUnique({ where: { id: errandId } });
   if (!errand) throw new ApiError(404, "Job not found.");
+  if (errand.isCleaning && !(await isCleaningCompany(auth.accountProfileId))) {
+    throw new ApiError(404, "Job not found.");
+  }
   if (errand.status !== "OPEN") throw new ApiError(409, "This job is no longer open for acceptance.");
   if (errand.runnerId) throw new ApiError(409, "This job has already been accepted by someone else.");
   if (errand.customerId === auth.accountProfileId) throw new ApiError(400, "You cannot accept your own job.");

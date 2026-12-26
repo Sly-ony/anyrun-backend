@@ -5,6 +5,7 @@ import { requireAuth } from "@/lib/guard";
 import { ApiError, handleApiError } from "@/lib/apiError";
 import { parsePagination } from "@/lib/pagination";
 import { requireVerified } from "@/lib/verificationRequirements";
+import { isCleaningCompany } from "@/lib/cleaning";
 import {
   CONVERSATION_INCLUDE,
   shapeConversation,
@@ -74,6 +75,7 @@ export async function POST(request: NextRequest) {
       const errand = await prisma.errandRequest.findUnique({ where: { id: d.errandId } });
       if (!errand) throw new ApiError(404, "Job not found.");
       if (errand.customerId === me) throw new ApiError(400, "You cannot message yourself.");
+      if (errand.isCleaning && !(await isCleaningCompany(me))) throw new ApiError(404, "Job not found.");
       errandId = errand.id;
       postClosed = errand.status !== "OPEN";
       customerId = errand.customerId;

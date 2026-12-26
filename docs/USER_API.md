@@ -13,6 +13,7 @@ Everything a normal account can call, written from the current code. Admin endpo
 ## Conventions
 
 - **Auth:** `Authorization: Bearer <token>` (from register/login) or the `anyrun_session` httpOnly cookie. Missing → `401 { "error": "Authentication required." }`. Endpoints marked *(public)* need none.
+- **Suspended accounts:** once an admin suspends an account, every authenticated request returns `403 { "error": "Your account has been suspended.", "code": "ACCOUNT_SUSPENDED", "reason": "<admin's reason>", "suspendedAt": "…" }`; logging in returns the same. Show a "suspended" screen for this code. A plain `401` (`Authentication required.` or `Session is no longer valid.`) means log in again (the account was deleted).
 - **Errors:** `{ "error": "message" }`, sometimes with extra fields such as `code`. `400` validation · `401` · `403` not permitted · `404` · `409` conflict/invalid state · `413` file too large · `500`/`502`.
 - **Pagination:** `?page=1&pageSize=20` (max 100) → `{ items, page, pageSize, total }`.
 - **IDs** are `cuid()` strings; dates ISO-8601; money in GBP pounds.
@@ -39,7 +40,7 @@ Everything a normal account can call, written from the current code. Admin endpo
 → `201 { user, profile, token }` and a session cookie. `409 An account with this email or phone already exists.`
 
 ### `POST /api/auth/login` *(public)*
-`{ email, password }` → `{ user, profile, token }`. `401 Invalid email or password.` · `403 This account has been deactivated.`
+`{ email, password }` → `{ user, profile, token }`. `401 Invalid email or password.` · `403 ACCOUNT_SUSPENDED` (with `reason`) · `403 ACCOUNT_DEACTIVATED` (account deleted by an admin)
 
 ### `POST /api/auth/logout` → `{ success: true }`
 
@@ -66,6 +67,12 @@ Everything a normal account can call, written from the current code. Admin endpo
 ### Uploads: `POST /api/uploads`
 `multipart/form-data` with `file` (max 15 MB) and optional `kind=document`. **Always send `kind=document` for identity, right-to-work, insurance and company documents**: it stores them privately. Everything else (avatars, job photos) is public.
 → `201 { url, pathname, contentType, size }`. Pass the `url` into whichever endpoint needs it.
+
+---
+
+### Delete account: `POST /api/account/delete`
+`{ "password": "…", "confirm": "DELETE" }` → `{ message }` and the session is cleared. Removes personal details, documents and the Stripe payout account, cancels open jobs and closes posts. Job, payment and dispute records are kept without name, email or phone. Cannot be undone.
+`409 ACCOUNT_HAS_PENDING_ACTIVITY` while there are unfinished jobs, held payments, open disputes, unfinished deliveries or assigned cleaning work. `400` wrong password. Admin and cleaning company accounts cannot be deleted here.
 
 ---
 
@@ -239,8 +246,10 @@ After `DELIVERED` the customer is reminded after 72 hours, and the job completes
 Linked to **either** an errand you posted or a paid order. `DeliveryJob`: `{ id, errandRequestId, relatedOrderId, pickupAddress, dropoffAddress, deliveryFee, status, assigneeId, scheduledAt, … }`.
 
 - `POST /api/delivery-jobs` `{ errandRequestId | relatedOrderId (exactly one), pickupAddress, dropoffAddress (Locations), deliveryFee, scheduledAt? }` → `201 { job }`. `403` not yours · `409` already exists / order not PAID.
-- `GET /api/delivery-jobs` (`assignedToMe=true` for runners) → `{ items, … }`. `GET /api/delivery-jobs/{id}` → `{ job, payment }`.
-- `POST /api/delivery-jobs/{id}/assign` → `{ job }` (a runner claims a `REQUESTED` job).
+- `GET /api/delivery-jobs` → jobs **you requested** `{ items, … }`; `?assignedToMe=true` → jobs assigned to you.
+- `GET /api/delivery-jobs?available=true` (provider tier) → **open jobs you can claim**, newest first: `{ items: [{ id, status, deliveryFee, scheduledAt, createdAt, pickup: { state, city, postcodeArea }, dropoff: { state, city, postcodeArea } }], page, pageSize, total, available: true }`. Only areas are shown before claiming; the full addresses appear in `GET /api/delivery-jobs/{id}` once the job is yours. Limited to jobs whose pickup is in your service regions (if you have any); add `&allRegions=true` for every open job. Your own requests are never listed.
+- `GET /api/delivery-jobs/{id}` → `{ job, payment }` (requester or assignee only).
+- `POST /api/delivery-jobs/{id}/assign` (provider tier: identity/right to work, insurance and payout account all approved) → `{ job }`: claim a `REQUESTED` job. `400` your own job · `409` taken/unavailable · `403 VERIFICATION_REQUIRED`.
 - `POST /api/delivery-jobs/{id}/status` `{ status: "PICKED_UP"|"IN_TRANSIT"|"DELIVERED"|"CANCELLED" }`: REQUESTED→CANCELLED (requester); ASSIGNED→PICKED_UP (assignee) / CANCELLED (requester); PICKED_UP→IN_TRANSIT; IN_TRANSIT→DELIVERED (assignee).
 - `POST /api/delivery-jobs/{id}/pay` (requester) → `201 { checkoutUrl, sessionId }`: Stripe Checkout; the full fee goes to the assignee (no commission) once Stripe confirms. `409` no assignee / already paid / assignee has no payout account (`code: "PROVIDER_PAYOUT_ACCOUNT_REQUIRED"`).
 

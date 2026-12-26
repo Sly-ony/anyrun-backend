@@ -9,20 +9,16 @@ export function newAccountLimit(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : 100;
 }
 
-/**
- * A provider that is less than 7 days old, or has no approved verification,
- * can only agree jobs up to the limit. Protects customers from brand-new
- * accounts taking large payments.
- */
+/** A provider under 7 days old, or with nothing approved, can only agree jobs up to the limit. */
 export async function assertWithinNewAccountLimit(providerId: string, amount: number) {
   const limit = newAccountLimit();
   if (amount <= limit) return;
 
   const p = await prisma.accountProfile.findUnique({
     where: { id: providerId },
-    select: { createdAt: true, canProvideServices: true },
+    select: { createdAt: true, canProvideServices: true, roles: true },
   });
-  if (!p) return;
+  if (!p || p.roles.includes("CLEANING_PROVIDER")) return; // the company is not limited
 
   const isNew = Date.now() - p.createdAt.getTime() < NEW_ACCOUNT_DAYS * 24 * 60 * 60 * 1000;
   let verified = p.canProvideServices;

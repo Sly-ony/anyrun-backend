@@ -9,6 +9,7 @@ import { parsePagination } from "@/lib/pagination";
 import { requireVerified } from "@/lib/verificationRequirements";
 import { findJobCategoryByName } from "@/lib/verificationRules";
 import { createJobPost } from "@/lib/jobPost";
+import { isCleaningCompany } from "@/lib/cleaning";
 import type { Prisma } from "@prisma/client";
 
 // DEPRECATED: use POST /api/posts with type NEED. This is kept as a thin wrapper so existing
@@ -38,6 +39,8 @@ export async function POST(request: NextRequest) {
       budget: data.budget,
       photos: data.photos,
       deadline: data.deadline,
+      cleaningType: data.cleaningType,
+      serviceAddress: data.serviceAddress,
     });
 
     return NextResponse.json({ errand, post }, { status: 201 });
@@ -65,6 +68,8 @@ export async function GET(request: NextRequest) {
       clauses.push({ runnerId: auth.accountProfileId });
     } else {
       clauses.push({ status: "OPEN" });
+      // Cleaning requests are private: only the cleaning company sees them.
+      if (!(await isCleaningCompany(auth.accountProfileId))) clauses.push({ isCleaning: false });
       const profile = await prisma.accountProfile.findUnique({
         where: { id: auth.accountProfileId },
         select: { serviceRegions: true },

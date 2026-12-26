@@ -257,6 +257,7 @@ model JobCategory {
   name                 String   @unique
   description          String?
   requiresVerification Boolean  @default(false)
+  companyManaged       Boolean  @default(false) // jobs go only to the cleaning company (never public)
   isActive             Boolean  @default(true)
   createdAt            DateTime @default(now())
   updatedAt            DateTime @updatedAt
@@ -416,6 +417,10 @@ model ErrandRequest {
   sourcePost     Post?          @relation("PostErrands", fields: [sourcePostId], references: [id])
   deliveredAt    DateTime?
   reminderSentAt DateTime?
+  isCleaning     Boolean        @default(false) // private: customer <-> cleaning company only
+  cleaningType   String?        // DOMESTIC | COMMERCIAL | OTHER
+  serviceAddress Json?          // street address, cleaning jobs only
+  cleaningWork   CleaningWork?
   createdAt      DateTime       @default(now())
   updatedAt      DateTime       @updatedAt
 
@@ -723,4 +728,35 @@ model AdminAuditLog {
   targetId   String?
   metadata   Json?
   createdAt  DateTime @default(now())
+}
+
+// ----------------------------------------------------------------------------
+// Cleaning: the company offers an agreed customer job to its subcontractors
+// ----------------------------------------------------------------------------
+
+model CleaningWork {
+  id              String             @id @default(cuid())
+  errandId        String             @unique
+  errand          ErrandRequest      @relation(fields: [errandId], references: [id])
+  price           Float              // what the chosen subcontractor is paid
+  details         String?
+  status          String             @default("OPEN") // OPEN | ASSIGNED | COMPLETED | CANCELLED
+  subcontractorId String?
+  assignedAt      DateTime?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+  interests       CleaningInterest[]
+
+  @@index([status])
+  @@index([subcontractorId])
+}
+
+model CleaningInterest {
+  id              String       @id @default(cuid())
+  workId          String
+  work            CleaningWork @relation(fields: [workId], references: [id])
+  subcontractorId String
+  createdAt       DateTime     @default(now())
+
+  @@unique([workId, subcontractorId])
 }

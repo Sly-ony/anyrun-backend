@@ -20,6 +20,7 @@ interface FundableErrand {
   customerId: string;
   runnerId: string | null;
   agreedPrice: number | null;
+  isCleaning: boolean;
 }
 
 /**
@@ -40,7 +41,7 @@ export async function createFundingSession(errand: FundableErrand, customerEmail
     where: { id: errand.runnerId },
     select: { stripeAccountId: true },
   });
-  if (!provider?.stripeAccountId) {
+  if (!errand.isCleaning && !provider?.stripeAccountId) {
     throw new ApiError(409, "The provider has not set up their payout account yet.", {
       code: "PROVIDER_PAYOUT_ACCOUNT_REQUIRED",
     });
@@ -88,7 +89,10 @@ export async function confirmFunding(session: Stripe.Checkout.Session) {
   const chargeId = idOf(pi.latest_charge as string | { id: string } | null);
 
   const amount = errand.agreedPrice;
-  const { rate, commissionAmount } = await calculateCommission(amount, "ERRAND");
+  // Cleaning has no percentage: the company keeps the difference, worked out at release.
+  const { rate, commissionAmount } = errand.isCleaning
+    ? { rate: 0, commissionAmount: 0 }
+    : await calculateCommission(amount, "ERRAND");
 
   try {
     return await prisma.$transaction(async (tx) => {
@@ -150,12 +154,29 @@ export async function releaseEscrow(errandId: string, providerShare?: number) {
   if (share <= 0 || share > order.amount) {
     throw new ApiError(400, "The provider's share must be more than 0 and no more than the job price.");
   }
-  const commission = round(share * order.commissionRate);
-  const net = round(share - commission);
+  const errand = await prisma.errandRequest.findUnique({
+    where: { id: errandId },
+    include: { cleaningWork: true },
+  });
+
+  let recipientId = order.payeeId;
+  let net: number;
+  if (errand?.isCleaning) {
+    const work = errand.cleaningWork;
+    if (!work?.subcontractorId) {
+      throw new ApiError(409, "No cleaner has been chosen for this job, so the money cannot be released.");
+    }
+    recipientId = work.subcontractorId;
+    // The cleaner gets their price (scaled down if a dispute pays only part of the job).
+    net = round(work.price * (share / order.amount));
+  } else {
+    net = round(share - round(share * order.commissionRate));
+  }
+  const commission = round(share - net); // platform commission, or the company's margin for cleaning
   const refund = round(order.amount - share);
 
   const provider = await prisma.accountProfile.findUnique({
-    where: { id: order.payeeId },
+    where: { id: recipientId },
     select: { stripeAccountId: true },
   });
   if (!provider?.stripeAccountId) {
@@ -192,13 +213,14 @@ export async function releaseEscrow(errandId: string, providerShare?: number) {
         stripeTransferId: transfer?.id ?? null,
       },
     });
+    await tx.cleaningWork.updateMany({ where: { errandId }, data: { status: "COMPLETED" } });
     await tx.payment.updateMany({ where: { orderId: order.id }, data: { commissionAmount: commission } });
     await tx.notification.create({
       data: {
-        recipientId: order.payeeId,
+        recipientId,
         type: "ORDER_PAID",
         title: "Payment released",
-        message: `£${net.toFixed(2)} is on its way to your bank account (platform commission already deducted).`,
+        message: `£${net.toFixed(2)} is on its way to your bank account.`,
         relatedErrandId: errandId,
       },
     });
@@ -239,6 +261,7 @@ export async function refundEscrow(errandId: string) {
         commissionAmount: 0,
       },
     });
+    await tx.cleaningWork.updateMany({ where: { errandId }, data: { status: "CANCELLED" } });
     await tx.payment.updateMany({
       where: { orderId: order.id },
       data: { status: "REFUNDED", commissionAmount: 0 },

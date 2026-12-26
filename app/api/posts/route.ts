@@ -33,12 +33,18 @@ export async function POST(request: NextRequest) {
         budget: data.budget!,
         photos: data.photos,
         deadline: data.deadline,
+        cleaningType: data.cleaningType,
+        serviceAddress: data.serviceAddress,
       });
       return NextResponse.json({ post, errand }, { status: 201 });
     }
 
     const category = await prisma.jobCategory.findUnique({ where: { id: data.categoryId } });
     if (!category || !category.isActive) throw new ApiError(400, "Invalid or inactive categoryId.");
+
+    if (category.companyManaged) {
+      throw new ApiError(403, "Cleaning is arranged through the company, so cleaning offers cannot be posted.");
+    }
 
     const profile = await prisma.accountProfile.findUnique({ where: { id: auth.accountProfileId } });
     if (!profile?.jobCategoryIds.includes(data.categoryId)) {

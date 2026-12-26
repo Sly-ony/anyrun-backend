@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { locationSchema } from "./shared";
+import { locationSchema, addressSchema } from "./shared";
 
 const money = z
   .number("Enter the amount as a number.")
@@ -18,6 +18,8 @@ export const createPostSchema = z
     budget: money.optional(),
     photos: z.array(z.string().url()).max(10).optional(),
     deadline: z.coerce.date().optional(),
+    serviceAddress: addressSchema.optional(), // required for cleaning jobs
+    cleaningType: z.enum(["DOMESTIC", "COMMERCIAL", "OTHER"]).optional(), // cleaning jobs only
   })
   .superRefine((d, ctx) => {
     if (d.type === "NEED" && d.budget === undefined) {

@@ -47,6 +47,11 @@ export async function POST(request: NextRequest, { params }: Params) {
       }
     }
 
+    if (errand.isCleaning && nextStatus === "IN_PROGRESS") {
+      const work = await prisma.cleaningWork.findUnique({ where: { errandId: id } });
+      if (!work?.subcontractorId) throw new ApiError(409, "Choose a cleaner before starting this job.");
+    }
+
     const updated = await prisma.$transaction(async (tx) => {
       const changed = await tx.errandRequest.updateMany({
         where: { id, status: errand.status },
@@ -71,6 +76,10 @@ export async function POST(request: NextRequest, { params }: Params) {
 
     if (nextStatus === "CANCELLED" && errand.status === "OPEN" && errand.sourcePostId) {
       await prisma.post.updateMany({ where: { id: errand.sourcePostId, type: "NEED" }, data: { status: "CLOSED" } });
+    }
+
+    if (nextStatus === "CANCELLED") {
+      await prisma.cleaningWork.updateMany({ where: { errandId: id }, data: { status: "CANCELLED" } });
     }
 
     // Money moves after the status change is saved. If Stripe is unavailable the job still
